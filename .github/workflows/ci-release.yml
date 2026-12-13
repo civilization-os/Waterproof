@@ -70,6 +70,23 @@ jobs:
           pnpm build
           pnpm build:stdio
 
+      - name: Ensure GitHub Release exists before publish
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_release == true)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: |
+          $tag = if ("${{ github.ref }}".StartsWith("refs/tags/")) {
+            "${{ github.ref_name }}"
+          } else {
+            "v" + (Get-Content package.json | ConvertFrom-Json).version
+          }
+          $ver = $tag.TrimStart('v')
+          gh release view $tag --repo ${{ github.repository }} *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag --repo ${{ github.repository }} --title $ver --generate-notes
+          }
+
       - name: Package & Publish to GitHub Release (on v* tag or manual publish)
         if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_release == true)
         env:
