@@ -16,6 +16,7 @@ import {
 } from '../core'
 import { WaterproofMcpHttpServer } from '../mcp/httpServer'
 import { LlamaManager } from './llamaManager'
+import { AppUpdaterManager } from './updater'
 
 let mainWindow: BrowserWindow | null = null
 let tray: Tray | null = null
@@ -23,6 +24,7 @@ let isQuitting = false
 let store!: KnowledgeStore
 let mcpHttp!: WaterproofMcpHttpServer
 let llamaManager!: LlamaManager
+let appUpdater!: AppUpdaterManager
 let dataDir = ''
 
 function buildInferenceHooks(): LlamaInferenceHooks {
@@ -357,6 +359,17 @@ function registerIpcHandlers() {
     }
   })
 
+  ipcMain.handle('app:getUpdateState', () => appUpdater.getState())
+  ipcMain.handle('app:checkForUpdates', () => appUpdater.checkForUpdates(false))
+  ipcMain.handle('app:downloadUpdate', () => appUpdater.downloadUpdate())
+  ipcMain.handle('app:quitAndInstallUpdate', () => appUpdater.quitAndInstall())
+  ipcMain.handle('app:openExternal', (_e, url: string) => {
+    if (/^https?:\/\//i.test(url)) {
+      return shell.openExternal(url)
+    }
+    return undefined
+  })
+
   ipcMain.handle('models:getState', () => llamaManager.getFullState())
 
   ipcMain.handle('models:setTier', (_e, tier: ModelTierId) => llamaManager.setTier(tier))
@@ -495,6 +508,16 @@ app.whenReady().then(async () => {
     }
   })
 
+  appUpdater = new AppUpdaterManager({
+    onChange: (updateState) => {
+      mainWindow?.webContents.send('app:update-changed', updateState)
+    },
+    onBeforeInstall: () => {
+      isQuitting = true
+    }
+  })
+  appUpdater.init()
+
   mcpHttp = new WaterproofMcpHttpServer(store, {
     onLog: (log) => {
       mainWindow?.webContents.send('mcp:log-added', log)
@@ -525,6 +548,13 @@ app.whenReady().then(async () => {
 
   // 后台异步初始化 llama.cpp 与本机 GPU/硬件画像，不阻塞窗口首屏
   llamaManager.init().catch(() => {})
+
+  // 启动后延迟 5 秒静默检查一次 GitHub Release 更新
+  if (app.isPackaged) {
+    setTimeout(() => {
+      appUpdater.checkForUpdates(true).catch(() => {})
+    }, 5000)
+  }
 
   if (store.getMcpConfig().enabled) {
     try {

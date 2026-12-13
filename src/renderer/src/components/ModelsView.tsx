@@ -19,6 +19,7 @@ import type {
   ResolvedModelTierId,
   SystemHardwareProfile
 } from '@core/types'
+import { InlineConfirmButton } from './InlineConfirmButton'
 
 interface ModelsStateSnapshot {
   hardware: SystemHardwareProfile
@@ -543,17 +544,17 @@ export const ModelsView: React.FC = () => {
                     取消
                   </button>
                 ) : item.installed ? (
-                  <button
-                    onClick={async () => {
+                  <InlineConfirmButton
+                    label="移除"
+                    confirmLabel="确认移除"
+                    title="删除模型释放磁盘空间"
+                    variant="muted"
+                    icon={<Trash2 className="h-3 w-3" />}
+                    onConfirm={async () => {
                       await window.waterproof.models.deleteModel(item.spec.id)
                       await refresh()
                     }}
-                    title="删除模型释放磁盘空间"
-                    className="flex items-center gap-1 rounded border border-[var(--wp-border)] px-2.5 py-1 text-[11.5px] text-[var(--wp-text-muted)] hover:border-rose-500/40 hover:text-rose-500"
-                  >
-                    <Trash2 className="h-3 w-3" />
-                    移除
-                  </button>
+                  />
                 ) : (
                   <button
                     onClick={() => window.waterproof.models.downloadModel(item.spec.id)}

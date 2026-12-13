@@ -15,6 +15,7 @@ import {
   Cpu
 } from 'lucide-react'
 import type {
+  AppUpdateState,
   KnowledgeSnapshot,
   LlamaEngineStatus,
   McpStateSnapshot,
@@ -49,6 +50,7 @@ export default function App() {
   const [themePref, setThemePref] = useState<ThemePreference>('dark')
   const [resolvedTheme, setResolvedTheme] = useState<'dark' | 'light'>('dark')
   const [engineStatus, setEngineStatus] = useState<LlamaEngineStatus | null>(null)
+  const [updateState, setUpdateState] = useState<AppUpdateState | null>(null)
 
   const applyTheme = async (pref: ThemePreference, persistToMain = true) => {
     const resolved = resolveTheme(pref)
@@ -61,14 +63,16 @@ export default function App() {
   }
 
   const refreshAll = async () => {
-    const [kbSnap, mcpSnap, modelsSnap] = await Promise.all([
+    const [kbSnap, mcpSnap, modelsSnap, updState] = await Promise.all([
       window.waterproof.kb.getSnapshot(),
       window.waterproof.mcp.getState(),
-      window.waterproof.models.getState()
+      window.waterproof.models.getState(),
+      window.waterproof.app.getUpdateState()
     ])
     setSnapshot(kbSnap)
     setMcpState(mcpSnap)
     setEngineStatus(modelsSnap.engine)
+    setUpdateState(updState)
     const savedTheme = mcpSnap.config.theme ?? 'dark'
     await applyTheme(savedTheme, false)
     if (!selectedDocId && kbSnap.documents.length > 0) {
@@ -91,6 +95,9 @@ export default function App() {
     })
     const unsubKb = window.waterproof.kb.onChanged(() => {
       window.waterproof.kb.getSnapshot().then(setSnapshot)
+    })
+    const unsubUpdate = window.waterproof.app.onUpdateChanged((nextUpdate) => {
+      setUpdateState(nextUpdate)
     })
 
     const mq = window.matchMedia('(prefers-color-scheme: light)')
@@ -127,6 +134,7 @@ export default function App() {
       unsubStatus()
       unsubEngine()
       unsubKb()
+      unsubUpdate()
       mq.removeEventListener('change', onSystemThemeChange)
       window.removeEventListener('keydown', onKeyDown)
     }
@@ -449,6 +457,13 @@ export default function App() {
                 }`}
               />
               <span>设置</span>
+              {(updateState?.status === 'available' ||
+                updateState?.status === 'downloaded') && (
+                <span
+                  title="发现可用新版本"
+                  className="wp-led-online ml-0.5 h-1.5 w-1.5 rounded-full"
+                />
+              )}
             </button>
             <span className="pr-1 font-mono text-[10px] text-[var(--wp-text-faint)] tabular-nums">
               {snapshot.totalChunks}c · {snapshot.constellation.nodes.length}n
@@ -574,6 +589,17 @@ export default function App() {
               dataDir={snapshot.dataDir}
               totalDocs={snapshot.documents.length}
               totalChunks={snapshot.totalChunks}
+              updateState={updateState}
+              onCheckUpdates={async () => {
+                const next = await window.waterproof.app.checkForUpdates()
+                setUpdateState(next)
+              }}
+              onDownloadUpdate={async () => {
+                const next = await window.waterproof.app.downloadUpdate()
+                setUpdateState(next)
+              }}
+              onQuitAndInstall={() => window.waterproof.app.quitAndInstallUpdate()}
+              onOpenExternal={(url) => window.waterproof.app.openExternal(url)}
               onSaveConfig={async (partial) => {
                 const config = await window.waterproof.mcp.updateConfig(partial)
                 const nextMcp = await window.waterproof.mcp.getState()

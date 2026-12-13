@@ -16,6 +16,7 @@ import {
 } from 'lucide-react'
 import type { ChunkRecord, Collection, DocumentRecord } from '@core/types'
 import { MarkdownRenderer } from './MarkdownRenderer'
+import { InlineConfirmButton } from './InlineConfirmButton'
 
 interface DocumentsViewProps {
   collections: Collection[]
@@ -384,13 +385,15 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
                   <Sparkles className="h-3 w-3" />
                   RAG 验证
                 </button>
-                <button
-                  onClick={() => onDeleteDoc(activeDoc.id)}
+                <InlineConfirmButton
+                  key={activeDoc.id}
+                  compact
+                  variant="muted"
                   title="删除文档"
-                  className="rounded p-1 text-[var(--wp-text-muted)] transition hover:bg-red-500/10 hover:text-red-500"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
+                  confirmLabel="确认删除"
+                  icon={<Trash2 className="h-3.5 w-3.5" />}
+                  onConfirm={() => onDeleteDoc(activeDoc.id)}
+                />
               </div>
             </div>
 

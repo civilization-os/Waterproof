@@ -337,6 +337,29 @@ export interface McpStateSnapshot {
   logs: McpCallLog[]
 }
 
+export type UpdateStatus =
+  | 'idle'
+  | 'checking'
+  | 'available'
+  | 'not-available'
+  | 'downloading'
+  | 'downloaded'
+  | 'error'
+
+export interface AppUpdateState {
+  currentVersion: string
+  status: UpdateStatus
+  latestVersion?: string
+  releaseNotes?: string
+  releaseUrl: string
+  downloadProgress?: number
+  transferredMB?: number
+  totalMB?: number
+  checkedAt?: string
+  message?: string
+  error?: string
+}
+
 export interface WaterproofApi {
   kb: {
     getSnapshot: () => Promise<KnowledgeSnapshot>
@@ -373,6 +396,12 @@ export interface WaterproofApi {
   app: {
     platform: string
     setTheme: (resolvedTheme: 'dark' | 'light', preference: ThemePreference) => Promise<void>
+    getUpdateState: () => Promise<AppUpdateState>
+    checkForUpdates: () => Promise<AppUpdateState>
+    downloadUpdate: () => Promise<AppUpdateState>
+    quitAndInstallUpdate: () => Promise<void>
+    openExternal: (url: string) => Promise<void>
+    onUpdateChanged: (cb: (state: AppUpdateState) => void) => () => void
   }
   models: {
     getState: () => Promise<{

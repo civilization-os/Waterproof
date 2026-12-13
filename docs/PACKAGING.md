@@ -47,3 +47,16 @@ $env:CSC_LINK="C:\path\to\codesign-cert.pfx"
 $env:CSC_KEY_PASSWORD="<证书密码>"
 pnpm dist:win
 ```
+
+---
+
+## 4. GitHub Actions CI/CD 自动构建与应用内更新
+
+已配置 [.github/workflows/ci-release.yml](../.github/workflows/ci-release.yml) 并与 [electron-builder.yml](../electron-builder.yml) 中的 `publish`（GitHub Releases）联动：
+
+1. **常规推送（`push` 到 `main` / `pull_request`）**：
+   - 自动在 `windows-latest` 执行 `pnpm typecheck`、`pnpm test`、`pnpm build`、`pnpm build:stdio` 与打包校验，并把测试安装包上传到 Workflow Artifacts。
+2. **正式发版（推送 `v*` 标签，例如 `v1.0.1`，或手动触发勾选 `publish_release`）**：
+   - 自动把标签版本号同步到 `package.json`，生成 `Waterproof-Setup-<version>-win-x64.exe`、`.blockmap` 与 `latest.yml`，并自动创建 GitHub Release 上传附件。
+3. **桌面端应用内检查与更新**：
+   - 主进程通过 [updater.ts](../src/main/updater.ts)（`electron-updater` + GitHub Releases API 兼容回退）与「设置 → 版本与 GitHub Release 更新」联动，支持检查新版本、显示下载进度及重启一键安装。

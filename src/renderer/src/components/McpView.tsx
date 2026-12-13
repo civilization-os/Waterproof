@@ -7,6 +7,7 @@ import type {
   McpServerStatus,
   McpToolName
 } from '@core/types'
+import { InlineConfirmButton } from './InlineConfirmButton'
 
 interface McpViewProps {
   config: McpServerConfig
@@ -332,13 +333,16 @@ export const McpView: React.FC<McpViewProps> = ({
             <span className="font-medium text-[var(--wp-text-secondary)]">
               实时调用流 ({logs.length})
             </span>
-            <button
-              onClick={onClearLogs}
-              className="flex items-center gap-1 rounded px-1.5 py-0.5 text-[var(--wp-text-muted)] hover:bg-[var(--wp-hover)] hover:text-[var(--wp-text-strong)]"
-            >
-              <Trash2 className="h-3 w-3" />
-              清空
-            </button>
+            <InlineConfirmButton
+              compact
+              variant="muted"
+              label="清空"
+              confirmLabel="确认清空"
+              title="清空 MCP 实时调用日志"
+              disabled={logs.length === 0}
+              icon={<Trash2 className="h-3 w-3" />}
+              onConfirm={onClearLogs}
+            />
           </div>
 
           <div className="flex-1 overflow-y-auto px-5 pb-2">

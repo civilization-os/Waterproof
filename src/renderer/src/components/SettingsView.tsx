@@ -1,6 +1,18 @@
 import React, { useState } from 'react'
-import { RotateCcw, Save, Moon, Sun, Monitor, Trash2 } from 'lucide-react'
-import type { McpServerConfig, ThemePreference } from '@core/types'
+import {
+  RotateCcw,
+  Save,
+  Moon,
+  Sun,
+  Monitor,
+  Trash2,
+  RefreshCw,
+  Download,
+  ExternalLink,
+  ArrowUpCircle
+} from 'lucide-react'
+import type { AppUpdateState, McpServerConfig, ThemePreference } from '@core/types'
+import { InlineConfirmButton } from './InlineConfirmButton'
 
 interface SettingsViewProps {
   config: McpServerConfig
@@ -9,6 +21,11 @@ interface SettingsViewProps {
   dataDir: string
   totalDocs: number
   totalChunks: number
+  updateState: AppUpdateState | null
+  onCheckUpdates: () => Promise<void>
+  onDownloadUpdate: () => Promise<void>
+  onQuitAndInstall: () => Promise<void>
+  onOpenExternal: (url: string) => Promise<void>
   onSaveConfig: (partial: Partial<McpServerConfig>) => Promise<void>
   onResetDemoData: () => Promise<void>
   onClearAllData: () => Promise<void>
@@ -21,6 +38,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   dataDir,
   totalDocs,
   totalChunks,
+  updateState,
+  onCheckUpdates,
+  onDownloadUpdate,
+  onQuitAndInstall,
+  onOpenExternal,
   onSaveConfig,
   onResetDemoData,
   onClearAllData
@@ -31,7 +53,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [extRerankUrl, setExtRerankUrl] = useState(config.externalRerankUrl ?? '')
   const [extRerankModel, setExtRerankModel] = useState(config.externalRerankModel ?? '')
   const [savedNotice, setSavedNotice] = useState(false)
-  const [confirmClear, setConfirmClear] = useState(false)
   const [dataActionNotice, setDataActionNotice] = useState<string | null>(null)
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -58,6 +79,121 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <p className="mt-1 text-[12.5px] text-[var(--wp-text-muted)]">
             支持 Linear 深色与 Craft/Arc 温润浅色双主题切换，以及可选外部 Ollama / TEI 模型接入。
           </p>
+        </div>
+
+        {/* 软件版本与 GitHub Release 自动更新 */}
+        <div className="wp-tactile-card space-y-3 rounded-xl px-6 py-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <span
+                className={`h-2 w-2 rounded-full ${
+                  updateState?.status === 'available' ||
+                  updateState?.status === 'downloaded'
+                    ? 'bg-amber-400 shadow-[0_0_8px_rgba(251,191,36,0.75)]'
+                    : updateState?.status === 'error'
+                      ? 'bg-rose-500'
+                      : 'wp-led-online'
+                }`}
+              />
+              <span className="text-[13px] font-medium text-[var(--wp-text-strong)]">
+                版本与 GitHub Release 更新
+              </span>
+              <span className="rounded border border-[var(--wp-border)] bg-[var(--wp-sub)] px-2 py-0.5 font-mono text-[11px] text-[var(--wp-accent-text)] tabular-nums">
+                v{updateState?.currentVersion ?? '1.0.0'}
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  onOpenExternal(
+                    updateState?.releaseUrl ??
+                      'https://github.com/civilization-os/Waterproof/releases'
+                  )
+                }
+                className="flex items-center gap-1 rounded-md border border-[var(--wp-border)] bg-[var(--wp-sub)] px-2.5 py-1 text-[11.5px] text-[var(--wp-text-secondary)] transition hover:border-[var(--wp-border-strong)] hover:text-[var(--wp-text-strong)]"
+              >
+                <ExternalLink className="h-3 w-3" />
+                Releases
+              </button>
+
+              {updateState?.status === 'downloaded' ? (
+                <button
+                  type="button"
+                  onClick={onQuitAndInstall}
+                  className="flex items-center gap-1.5 rounded-md bg-[var(--wp-emerald)] px-3 py-1 text-[11.5px] font-medium text-white transition hover:opacity-90"
+                >
+                  <ArrowUpCircle className="h-3.5 w-3.5" />
+                  重启并安装 v{updateState.latestVersion}
+                </button>
+              ) : updateState?.status === 'available' ? (
+                <button
+                  type="button"
+                  onClick={onDownloadUpdate}
+                  className="flex items-center gap-1.5 rounded-md bg-[var(--wp-accent)] px-3 py-1 text-[11.5px] font-medium text-[var(--wp-accent-ink)] transition hover:opacity-90"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  下载更新 v{updateState.latestVersion}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={
+                    updateState?.status === 'checking' ||
+                    updateState?.status === 'downloading'
+                  }
+                  onClick={onCheckUpdates}
+                  className="flex items-center gap-1.5 rounded-md border border-[var(--wp-border-strong)] bg-[var(--wp-elevated)] px-3 py-1 text-[11.5px] font-medium text-[var(--wp-text-strong)] transition hover:border-[var(--wp-accent)] disabled:opacity-50"
+                >
+                  <RefreshCw
+                    className={`h-3 w-3 ${
+                      updateState?.status === 'checking' ? 'animate-spin' : ''
+                    }`}
+                  />
+                  {updateState?.status === 'checking' ? '检查中...' : '检查更新'}
+                </button>
+              )}
+            </div>
+          </div>
+
+          {updateState?.status === 'downloading' && (
+            <div className="space-y-1">
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--wp-sub)]">
+                <div
+                  className="h-full bg-[var(--wp-accent)] transition-all"
+                  style={{ width: `${updateState.downloadProgress ?? 0}%` }}
+                />
+              </div>
+              <div className="flex justify-between font-mono text-[10.5px] text-[var(--wp-text-muted)] tabular-nums">
+                <span>正在从 GitHub Release 拉取更新包...</span>
+                <span>
+                  {updateState.downloadProgress ?? 0}%
+                  {updateState.totalMB
+                    ? ` · ${updateState.transferredMB ?? 0} / ${updateState.totalMB} MB`
+                    : ''}
+                </span>
+              </div>
+            </div>
+          )}
+
+          {updateState?.error && (
+            <div className="rounded-md border border-rose-500/25 bg-rose-500/10 px-3 py-2 text-[11.5px] text-rose-400">
+              {updateState.error}
+            </div>
+          )}
+
+          {updateState?.message && !updateState.error && (
+            <div className="font-mono text-[11.5px] text-[var(--wp-text-muted)]">
+              {updateState.message}
+            </div>
+          )}
+
+          {updateState?.releaseNotes && (
+            <pre className="max-h-28 overflow-y-auto rounded-md border border-[var(--wp-border)] bg-[var(--wp-sub)] p-2.5 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-[var(--wp-text-secondary)]">
+              {updateState.releaseNotes}
+            </pre>
+          )}
         </div>
 
         {/* 外观主题选择 */}
@@ -218,53 +354,29 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
           <div className="wp-tactile-card flex flex-wrap items-center justify-between gap-3 rounded-xl px-6 py-4">
             <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={async () => {
+              <InlineConfirmButton
+                label="恢复内置示例知识库"
+                confirmLabel="确认恢复示例"
+                variant="warning"
+                icon={<RotateCcw className="h-3.5 w-3.5" />}
+                onConfirm={async () => {
                   await onResetDemoData()
-                  setConfirmClear(false)
                   setDataActionNotice('已恢复内置示例知识库 ✓')
                   setTimeout(() => setDataActionNotice(null), 2200)
                 }}
-                className="flex items-center gap-1.5 rounded-md border border-[var(--wp-border-strong)] px-3 py-1.5 text-[12px] text-[var(--wp-text-secondary)] transition hover:bg-[var(--wp-hover)] hover:text-[var(--wp-text-strong)]"
-              >
-                <RotateCcw className="h-3.5 w-3.5" />
-                恢复内置示例知识库
-              </button>
+              />
 
-              {confirmClear ? (
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await onClearAllData()
-                      setConfirmClear(false)
-                      setDataActionNotice('已清空全部本地文档与索引 ✓')
-                      setTimeout(() => setDataActionNotice(null), 2200)
-                    }}
-                    className="flex items-center gap-1 rounded-md bg-rose-600 px-3 py-1.5 text-[12px] font-medium text-white transition hover:bg-rose-500"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                    确认清空全部数据
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setConfirmClear(false)}
-                    className="rounded-md px-2 py-1.5 text-[12px] text-[var(--wp-text-muted)] hover:bg-[var(--wp-hover)]"
-                  >
-                    取消
-                  </button>
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => setConfirmClear(true)}
-                  className="flex items-center gap-1.5 rounded-md border border-rose-500/30 px-3 py-1.5 text-[12px] text-rose-500 transition hover:bg-rose-500/10"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                  清空全部文档与索引
-                </button>
-              )}
+              <InlineConfirmButton
+                label="清空全部文档与索引"
+                confirmLabel="确认清空全部"
+                variant="danger"
+                icon={<Trash2 className="h-3.5 w-3.5" />}
+                onConfirm={async () => {
+                  await onClearAllData()
+                  setDataActionNotice('已清空全部本地文档与索引 ✓')
+                  setTimeout(() => setDataActionNotice(null), 2200)
+                }}
+              />
 
               {dataActionNotice && (
                 <span className="text-[12px] text-[var(--wp-emerald-text)]">

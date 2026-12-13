@@ -49,7 +49,20 @@ const api: WaterproofApi = {
   app: {
     platform: process.platform,
     setTheme: (resolvedTheme, preference) =>
-      ipcRenderer.invoke('app:setTheme', resolvedTheme, preference)
+      ipcRenderer.invoke('app:setTheme', resolvedTheme, preference),
+    getUpdateState: () => ipcRenderer.invoke('app:getUpdateState'),
+    checkForUpdates: () => ipcRenderer.invoke('app:checkForUpdates'),
+    downloadUpdate: () => ipcRenderer.invoke('app:downloadUpdate'),
+    quitAndInstallUpdate: () => ipcRenderer.invoke('app:quitAndInstallUpdate'),
+    openExternal: (url) => ipcRenderer.invoke('app:openExternal', url),
+    onUpdateChanged: (cb) => {
+      const listener = (
+        _: Electron.IpcRendererEvent,
+        payload: Parameters<Parameters<WaterproofApi['app']['onUpdateChanged']>[0]>[0]
+      ) => cb(payload)
+      ipcRenderer.on('app:update-changed', listener)
+      return () => ipcRenderer.removeListener('app:update-changed', listener)
+    }
   },
   models: {
     getState: () => ipcRenderer.invoke('models:getState'),

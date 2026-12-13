@@ -2,6 +2,11 @@ appId: com.waterproof.kb
 productName: Waterproof
 copyright: Copyright © 2026 Waterproof Contributors
 asar: true
+publish:
+  - provider: github
+    owner: civilization-os
+    repo: Waterproof
+    releaseType: release
 asarUnpack:
   - "**/*.node"
   - "**/*.dll"
