@@ -1,0 +1,94 @@
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
+import { KnowledgeStore } from '../src/core'
+import { WaterproofMcpHttpServer } from '../src/mcp/httpServer'
+
+const tempDirs: string[] = []
+const runningServers: WaterproofMcpHttpServer[] = []
+
+afterEach(async () => {
+  while (runningServers.length > 0) {
+    const s = runningServers.pop()!
+    await s.stop()
+  }
+  while (tempDirs.length > 0) {
+    const d = tempDirs.pop()!
+    fs.rmSync(d, { recursive: true, force: true })
+  }
+})
+
+describe('Waterproof 标准 MCP HTTP 服务端', () => {
+  it('可通过标准 MCP SDK Client 连接并调用 list_collections、search_knowledge 与 explore_constellation', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'waterproof-mcp-test-'))
+    tempDirs.push(dir)
+
+    const store = new KnowledgeStore(dir, { seedIfEmpty: true })
+    // 使用随机高端口避免测试冲突
+    const port = 34500 + Math.floor(Math.random() * 1000)
+    store.updateMcpConfig({ port, host: '127.0.0.1', enabled: true })
+
+    const mcpHttp = new WaterproofMcpHttpServer(store)
+    runningServers.push(mcpHttp)
+    const status = await mcpHttp.start()
+    expect(status.running).toBe(true)
+
+    const client = new Client(
+      { name: 'vitest-mcp-client', version: '1.0.0' },
+      { capabilities: {} }
+    )
+    const transport = new StreamableHTTPClientTransport(new URL(status.url))
+    await client.connect(transport)
+
+    // 1. 列出工具
+    const toolsList = await client.listTools()
+    const toolNames = toolsList.tools.map((t) => t.name)
+    expect(toolNames).toContain('search_knowledge')
+    expect(toolNames).toContain('explore_constellation')
+    expect(toolNames).toContain('upsert_memory_note')
+
+    // 2. 调用 search_knowledge（走消歧 + 混合召回 + 重排）
+    const searchRes = await client.callTool({
+      name: 'search_knowledge',
+      arguments: { query: 'token 刷新怎么处理？', top_k: 3 }
+    })
+    const textContent = (searchRes.content as Array<{ type: string; text: string }>)[0].text
+    const parsed = JSON.parse(textContent)
+    expect(parsed.disambiguation.selectedEntity).toBe('Refresh Token')
+    expect(parsed.matches[0].docPath).toBe('core-auth/auth-spec.md')
+
+    // 3. 调用 explore_constellation
+    const graphRes = await client.callTool({
+      name: 'explore_constellation',
+      arguments: { entity: 'Refresh Token' }
+    })
+    const graphJson = JSON.parse(
+      (graphRes.content as Array<{ type: string; text: string }>)[0].text
+    )
+    expect(graphJson.node.label).toBe('Refresh Token')
+    expect(graphJson.neighbors.length).toBeGreaterThan(0)
+    expect(
+      graphJson.neighbors.some((n: { id: string }) => n.id === 'doc:doc-private-scratch')
+    ).toBe(false)
+
+    // 4. 默认关闭的写工具应拒绝写入
+    const writeRes = await client.callTool({
+      name: 'upsert_memory_note',
+      arguments: {
+        collection_id: 'col-auth',
+        path: 'notes/test.md',
+        content: '# Test'
+      }
+    })
+    expect(writeRes.isError).toBe(true)
+
+    // 5. 日志应已自动记录
+    expect(store.getMcpLogs().length).toBeGreaterThanOrEqual(4)
+
+    await transport.close()
+    await client.close()
+  })
+})

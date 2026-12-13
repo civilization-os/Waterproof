@@ -1,0 +1,469 @@
+import React, { useEffect, useMemo, useState } from 'react'
+import {
+  FileText,
+  FolderUp,
+  FilePlus2,
+  Trash2,
+  Lock,
+  Sparkles,
+  Search,
+  BookOpen,
+  Layers,
+  Code2,
+  ListTree
+} from 'lucide-react'
+import type { ChunkRecord, Collection, DocumentRecord } from '@core/types'
+import { MarkdownRenderer } from './MarkdownRenderer'
+
+interface DocumentsViewProps {
+  collections: Collection[]
+  documents: DocumentRecord[]
+  selectedCollectionId: string | null
+  selectedDocId: string | null
+  onSelectDoc: (docId: string) => void
+  onImportFiles: (collectionId: string) => Promise<void>
+  onImportFolder: (collectionId: string) => Promise<void>
+  onUpsertDoc: (input: {
+    collectionId: string
+    title: string
+    path: string
+    content: string
+  }) => Promise<void>
+  onDeleteDoc: (docId: string) => Promise<void>
+  onJumpToRag: (query: string) => void
+}
+
+type ReaderMode = 'read' | 'chunks' | 'source'
+
+export const DocumentsView: React.FC<DocumentsViewProps> = ({
+  collections,
+  documents,
+  selectedCollectionId,
+  selectedDocId,
+  onSelectDoc,
+  onImportFiles,
+  onImportFolder,
+  onUpsertDoc,
+  onDeleteDoc,
+  onJumpToRag
+}) => {
+  const [filterText, setFilterText] = useState('')
+  const [chunks, setChunks] = useState<ChunkRecord[]>([])
+  const [activeChunkId, setActiveChunkId] = useState<string | null>(null)
+  const [readerMode, setReaderMode] = useState<ReaderMode>('read')
+  const [showToc, setShowToc] = useState(true)
+  const [creatingNote, setCreatingNote] = useState(false)
+  const [noteTitle, setNoteTitle] = useState('')
+  const [noteContent, setNoteContent] = useState('')
+
+  const filteredDocs = useMemo(() => {
+    const q = filterText.trim().toLowerCase()
+    return documents
+      .filter((d) => !selectedCollectionId || d.collectionId === selectedCollectionId)
+      .filter(
+        (d) =>
+          !q ||
+          d.title.toLowerCase().includes(q) ||
+          d.path.toLowerCase().includes(q) ||
+          d.entities.some((e) => e.toLowerCase().includes(q))
+      )
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+  }, [documents, selectedCollectionId, filterText])
+
+  const activeDoc = useMemo(
+    () => filteredDocs.find((d) => d.id === selectedDocId) ?? filteredDocs[0] ?? null,
+    [filteredDocs, selectedDocId]
+  )
+
+  const activeCollection = useMemo(
+    () => collections.find((c) => c.id === activeDoc?.collectionId) ?? null,
+    [collections, activeDoc]
+  )
+
+  // 提取 Markdown 标题大纲（避开代码块）
+  const headings = useMemo(() => {
+    if (!activeDoc) return []
+    const lines = activeDoc.content.split(/\r?\n/)
+    let inFence = false
+    const list: Array<{ level: number; text: string; line: number }> = []
+    lines.forEach((line, idx) => {
+      if (/^\s*```/.test(line)) {
+        inFence = !inFence
+        return
+      }
+      if (inFence) return
+      const m = line.match(/^(#{1,3})\s+(.+)$/)
+      if (m) {
+        list.push({ level: m[1].length, text: m[2].trim(), line: idx + 1 })
+      }
+    })
+    return list
+  }, [activeDoc])
+
+  const targetImportCollectionId =
+    selectedCollectionId ?? collections[0]?.id ?? 'col-auth'
+
+  useEffect(() => {
+    let cancelled = false
+    if (!activeDoc) {
+      setChunks([])
+      return
+    }
+    window.waterproof.kb.getDocChunks(activeDoc.id).then((list) => {
+      if (!cancelled) {
+        const sorted = [...list].sort((a, b) => a.chunkIndex - b.chunkIndex)
+        setChunks(sorted)
+        setActiveChunkId(sorted[0]?.id ?? null)
+      }
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [activeDoc?.id])
+
+  const handleSaveNewNote = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!noteTitle.trim() || !noteContent.trim()) return
+    const safeName = noteTitle.trim().endsWith('.md')
+      ? noteTitle.trim()
+      : `${noteTitle.trim()}.md`
+    await onUpsertDoc({
+      collectionId: targetImportCollectionId,
+      title: safeName,
+      path: `notes/${safeName}`,
+      content: noteContent
+    })
+    setCreatingNote(false)
+    setNoteTitle('')
+    setNoteContent('')
+  }
+
+  return (
+    <div className="flex h-full min-h-0 bg-[var(--wp-canvas)]">
+      {/* 左侧文档列表栏 */}
+      <div className="flex w-[275px] shrink-0 flex-col border-r border-[var(--wp-border)]">
+        <div className="flex items-center gap-2 border-b border-[var(--wp-border)] px-3 py-2.5">
+          <Search className="h-3.5 w-3.5 text-[var(--wp-text-muted)]" />
+          <input
+            type="text"
+            value={filterText}
+            onChange={(e) => setFilterText(e.target.value)}
+            placeholder="筛选文档或实体..."
+            className="w-full bg-transparent text-[12.5px] text-[var(--wp-text-strong)] placeholder-[var(--wp-text-faint)] outline-none"
+          />
+        </div>
+
+        <div className="flex items-center justify-between border-b border-[var(--wp-border-soft)] px-3 py-1.5 text-[11px] text-[var(--wp-text-muted)]">
+          <span className="tabular-nums">{filteredDocs.length} 篇文档</span>
+          <div className="flex items-center gap-1">
+            <button
+              onClick={() => onImportFiles(targetImportCollectionId)}
+              title="导入本地文件"
+              className="rounded px-1.5 py-0.5 text-[var(--wp-text-secondary)] transition hover:bg-[var(--wp-hover)] hover:text-[var(--wp-text-strong)]"
+            >
+              导入文件
+            </button>
+            <button
+              onClick={() => onImportFolder(targetImportCollectionId)}
+              title="索引本地目录"
+              className="flex items-center gap-1 rounded px-1.5 py-0.5 text-[var(--wp-text-secondary)] transition hover:bg-[var(--wp-hover)] hover:text-[var(--wp-text-strong)]"
+            >
+              <FolderUp className="h-3 w-3" />
+              目录
+            </button>
+            <button
+              onClick={() => setCreatingNote(true)}
+              title="新建 Markdown 笔记"
+              className="flex items-center gap-1 rounded px-1.5 py-0.5 text-[var(--wp-accent)] transition hover:bg-[var(--wp-accent-soft)]"
+            >
+              <FilePlus2 className="h-3 w-3" />
+            </button>
+          </div>
+        </div>
+
+        <div className="flex-1 overflow-y-auto py-1">
+          {filteredDocs.map((doc) => {
+            const isActive = activeDoc?.id === doc.id
+            const col = collections.find((c) => c.id === doc.collectionId)
+            return (
+              <button
+                key={doc.id}
+                onClick={() => onSelectDoc(doc.id)}
+                className={`group flex w-full flex-col gap-1 border-b border-[var(--wp-border-soft)] px-3.5 py-2.5 text-left transition ${
+                  isActive ? 'bg-[var(--wp-active)]' : 'hover:bg-[var(--wp-hover)]'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <FileText
+                      className={`h-3.5 w-3.5 shrink-0 ${
+                        isActive ? 'text-[var(--wp-accent)]' : 'text-[var(--wp-text-muted)]'
+                      }`}
+                    />
+                    <span
+                      className={`truncate text-[13px] font-medium ${
+                        isActive ? 'text-[var(--wp-text-strong)]' : 'text-[var(--wp-text)]'
+                      }`}
+                    >
+                      {doc.title}
+                    </span>
+                  </div>
+                  {col && !col.mcpExposed && (
+                    <span title="隐私知识集，不暴露给 MCP" className="shrink-0">
+                      <Lock className="h-3 w-3 text-[var(--wp-text-muted)]" />
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center justify-between pl-5 text-[11px] text-[var(--wp-text-muted)] tabular-nums">
+                  <span className="truncate">{doc.path}</span>
+                  <span className="shrink-0">{(doc.sizeBytes / 1024).toFixed(1)} KB</span>
+                </div>
+              </button>
+            )
+          })}
+
+          {filteredDocs.length === 0 && (
+            <div className="px-4 py-10 text-center text-[12px] text-[var(--wp-text-muted)]">
+              当前视图暂无文档，可点击上方“导入文件”或“目录”建立本地索引。
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* 右侧富文本阅读器（阅读视图 / 切片对照 / 源码） */}
+      <div className="flex min-w-0 flex-1 flex-col">
+        {creatingNote ? (
+          <form onSubmit={handleSaveNewNote} className="flex h-full flex-col p-6">
+            <div className="mb-4 flex items-center justify-between">
+              <div className="text-[14px] font-medium text-[var(--wp-text-strong)]">
+                新建本地知识笔记（支持公式 / Mermaid 图表 / 表格）
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setCreatingNote(false)}
+                  className="rounded-md px-2.5 py-1 text-[12px] text-[var(--wp-text-muted)] hover:bg-[var(--wp-hover)]"
+                >
+                  取消
+                </button>
+                <button
+                  type="submit"
+                  className="rounded-md bg-[var(--wp-accent)] px-3 py-1 text-[12px] font-medium text-[var(--wp-accent-ink)] hover:opacity-90"
+                >
+                  保存并切片索引
+                </button>
+              </div>
+            </div>
+            <input
+              type="text"
+              value={noteTitle}
+              onChange={(e) => setNoteTitle(e.target.value)}
+              placeholder="文件名（例如：rag-rerank-notes.md）"
+              className="mb-3 border-b border-[var(--wp-border)] bg-transparent pb-2 text-[15px] font-medium text-[var(--wp-text-strong)] placeholder-[var(--wp-text-faint)] outline-none"
+            />
+            <div className="grid min-h-0 flex-1 grid-cols-2 gap-6">
+              <textarea
+                value={noteContent}
+                onChange={(e) => setNoteContent(e.target.value)}
+                placeholder="# 标题&#10;&#10;支持 LaTeX 公式 $$E=mc^2$$、```mermaid 图表、表格与 [[双链实体]]..."
+                className="resize-none border-r border-[var(--wp-border)] bg-transparent pr-4 font-mono text-[13px] leading-6 text-[var(--wp-text)] placeholder-[var(--wp-text-faint)] outline-none"
+              />
+              <div className="overflow-y-auto pr-2">
+                {noteContent.trim() ? (
+                  <MarkdownRenderer content={noteContent} onEntityClick={onJumpToRag} />
+                ) : (
+                  <div className="text-[12.5px] text-[var(--wp-text-faint)]">
+                    右侧实时预览区（公式、Mermaid 图表与代码高亮将在此渲染）
+                  </div>
+                )}
+              </div>
+            </div>
+          </form>
+        ) : activeDoc ? (
+          <>
+            {/* 顶部工具与模式切换栏 */}
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--wp-border)] px-6 py-2">
+              <div className="flex min-w-0 items-center gap-2 text-[12px] text-[var(--wp-text-muted)]">
+                <span>{activeCollection?.name ?? '未分类'}</span>
+                <span className="opacity-40">/</span>
+                <span className="truncate font-mono text-[var(--wp-text-secondary)]">
+                  {activeDoc.path}
+                </span>
+              </div>
+
+              <div className="flex items-center gap-2">
+                {/* 三态阅读模式切换 */}
+                <div className="flex rounded-md border border-[var(--wp-border)] bg-[var(--wp-sub)] p-0.5 text-[11px]">
+                  {(
+                    [
+                      { key: 'read', label: '阅读', icon: <BookOpen className="h-3 w-3" /> },
+                      {
+                        key: 'chunks',
+                        label: `切片 (${chunks.length})`,
+                        icon: <Layers className="h-3 w-3" />
+                      },
+                      { key: 'source', label: '源码', icon: <Code2 className="h-3 w-3" /> }
+                    ] as const
+                  ).map((m) => (
+                    <button
+                      key={m.key}
+                      onClick={() => setReaderMode(m.key)}
+                      className={`flex items-center gap-1 rounded px-2 py-0.5 transition tabular-nums ${
+                        readerMode === m.key
+                          ? 'bg-[var(--wp-active)] font-medium text-[var(--wp-text-strong)]'
+                          : 'text-[var(--wp-text-muted)] hover:text-[var(--wp-text-strong)]'
+                      }`}
+                    >
+                      {m.icon}
+                      <span>{m.label}</span>
+                    </button>
+                  ))}
+                </div>
+
+                {readerMode === 'read' && headings.length > 1 && (
+                  <button
+                    onClick={() => setShowToc((v) => !v)}
+                    title="显示/隐藏文档大纲"
+                    className={`rounded p-1 transition ${
+                      showToc
+                        ? 'bg-[var(--wp-active)] text-[var(--wp-text-strong)]'
+                        : 'text-[var(--wp-text-muted)] hover:bg-[var(--wp-hover)]'
+                    }`}
+                  >
+                    <ListTree className="h-3.5 w-3.5" />
+                  </button>
+                )}
+
+                <button
+                  onClick={() => onJumpToRag(activeDoc.entities[0] || activeDoc.title)}
+                  className="flex items-center gap-1 rounded px-2 py-1 text-[11.5px] text-[var(--wp-accent-text)] transition hover:bg-[var(--wp-accent-soft)]"
+                >
+                  <Sparkles className="h-3 w-3" />
+                  RAG 验证
+                </button>
+                <button
+                  onClick={() => onDeleteDoc(activeDoc.id)}
+                  title="删除文档"
+                  className="rounded p-1 text-[var(--wp-text-muted)] transition hover:bg-red-500/10 hover:text-red-500"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+
+            {/* 内容主区 */}
+            <div className="flex min-h-0 flex-1">
+              <div className="flex-1 overflow-y-auto px-8 py-6">
+                <div className="mx-auto max-w-4xl">
+                  {/* 识别实体条 */}
+                  <div className="mb-5 flex flex-wrap items-center gap-1.5 border-b border-[var(--wp-border-soft)] pb-3.5">
+                    <span className="text-[11px] text-[var(--wp-text-muted)]">关联实体:</span>
+                    {activeDoc.entities.length > 0 ? (
+                      activeDoc.entities.map((ent) => (
+                        <button
+                          key={ent}
+                          onClick={() => onJumpToRag(ent)}
+                          className="rounded bg-[var(--wp-hover)] px-2 py-0.5 text-[11px] text-[var(--wp-text-secondary)] transition hover:bg-[var(--wp-accent-soft)] hover:text-[var(--wp-accent-text)]"
+                        >
+                          {ent}
+                        </button>
+                      ))
+                    ) : (
+                      <span className="text-[11px] text-[var(--wp-text-faint)]">纯文本索引</span>
+                    )}
+                  </div>
+
+                  {readerMode === 'read' && (
+                    <MarkdownRenderer
+                      content={activeDoc.content}
+                      onEntityClick={onJumpToRag}
+                    />
+                  )}
+
+                  {readerMode === 'chunks' && (
+                    <div className="space-y-4">
+                      {chunks.map((chunk) => {
+                        const isChunkSelected = activeChunkId === chunk.id
+                        return (
+                          <div
+                            key={chunk.id}
+                            onClick={() => setActiveChunkId(chunk.id)}
+                            className={`group relative grid cursor-pointer grid-cols-[1fr_112px] gap-6 rounded-md px-3 py-2.5 transition ${
+                              isChunkSelected
+                                ? 'bg-[var(--wp-hover)]'
+                                : 'hover:bg-[var(--wp-hover)]/60'
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <div className="mb-1.5 font-mono text-[11px] text-[var(--wp-accent)]">
+                                {chunk.headingPath.join(' › ')}
+                              </div>
+                              <MarkdownRenderer
+                                content={chunk.content}
+                                onEntityClick={onJumpToRag}
+                                compact
+                              />
+                            </div>
+
+                            <div
+                              className={`flex flex-col justify-between border-l-2 pl-3 font-mono text-[11px] tabular-nums transition ${
+                                isChunkSelected
+                                  ? 'border-[var(--wp-accent)] text-[var(--wp-accent-text)]'
+                                  : 'border-[var(--wp-border-strong)] text-[var(--wp-text-muted)]'
+                              }`}
+                            >
+                              <div>
+                                <div>#{String(chunk.chunkIndex + 1).padStart(2, '0')}</div>
+                                <div className="mt-0.5 text-[var(--wp-text-muted)]">
+                                  {chunk.tokenCount}t
+                                </div>
+                              </div>
+                              <div className="text-[10px] text-[var(--wp-text-faint)]">
+                                L{chunk.startLine}–{chunk.endLine}
+                              </div>
+                            </div>
+                          </div>
+                        )
+                      })}
+                    </div>
+                  )}
+
+                  {readerMode === 'source' && (
+                    <pre className="overflow-x-auto rounded-lg border border-[var(--wp-border)] bg-[var(--wp-code-bg)] p-4 font-mono text-[12.5px] leading-6 text-[var(--wp-text)]">
+                      {activeDoc.content}
+                    </pre>
+                  )}
+                </div>
+              </div>
+
+              {/* 右侧轻量文档大纲 TOC */}
+              {readerMode === 'read' && showToc && headings.length > 1 && (
+                <aside className="hidden w-[200px] shrink-0 overflow-y-auto border-l border-[var(--wp-border)] px-3.5 py-6 xl:block">
+                  <div className="mb-2.5 text-[10.5px] font-medium tracking-wide text-[var(--wp-text-faint)]">
+                    文档大纲
+                  </div>
+                  <div className="space-y-1.5">
+                    {headings.map((h, i) => (
+                      <div
+                        key={`${h.line}-${i}`}
+                        style={{ paddingLeft: `${(h.level - 1) * 10}px` }}
+                        className="truncate text-[11.5px] text-[var(--wp-text-muted)]"
+                        title={h.text}
+                      >
+                        {h.text}
+                      </div>
+                    ))}
+                  </div>
+                </aside>
+              )}
+            </div>
+          </>
+        ) : (
+          <div className="flex h-full items-center justify-center text-[13px] text-[var(--wp-text-muted)]">
+            选择左侧文档以开始富文本阅读（支持公式、图表与切片对照）
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}

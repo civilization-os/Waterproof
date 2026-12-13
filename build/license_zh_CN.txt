@@ -1,0 +1,27 @@
+﻿Waterproof 本地知识库与 MCP 服务端软件许可协议
+
+一、软件定位与隐私承诺
+1. Waterproof 是一款运行于您本地计算机的桌面知识库管理与 MCP（Model Context Protocol）服务软件。
+2. 您的本地文档、切片索引与知识星图默认仅存储在本地目录（%APPDATA%\waterproof-kb），不会未经授权上传至云端。
+3. 当您在“MCP 服务中心”主动开启 HTTP/stdio 服务并向外部 AI 客户端提供接口时，外部客户端仅能访问您明确勾选开放的知识集与工具权限。
+
+二、开源许可（MIT License）
+Copyright (c) 2026 Waterproof Contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

@@ -1,0 +1,71 @@
+appId: com.waterproof.kb
+productName: Waterproof
+copyright: Copyright © 2026 Waterproof Contributors
+asar: true
+asarUnpack:
+  - "**/*.node"
+  - "**/*.dll"
+  - "**/node_modules/@node-llama-cpp/**"
+compression: maximum
+directories:
+  output: release
+  buildResources: build
+
+files:
+  - out/**/*
+  - package.json
+  - "!**/node_modules/@node-llama-cpp/win-arm64/**"
+  - "!**/node_modules/@node-llama-cpp/win-x64-cuda/**"
+  - "!**/node_modules/*/{CHANGELOG.md,README.md,README,readme.md,readme}"
+  - "!**/node_modules/*/{test,__tests__,tests,powered-test,example,examples}"
+  - "!**/node_modules/*.d.ts"
+  - "!**/node_modules/.bin"
+
+extraResources:
+  - from: resources/bin
+    to: bin
+    filter:
+      - "**/*"
+  - from: resources/icons
+    to: icons
+    filter:
+      - "**/*"
+
+protocols:
+  - name: Waterproof Protocol
+    schemes:
+      - waterproof
+
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  icon: build/icon.ico
+  artifactName: "${productName}-Setup-${version}-${os}-${arch}.${ext}"
+  requestedExecutionLevel: asInvoker
+  legalTrademarks: Waterproof
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowElevation: true
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Waterproof
+  menuCategory: Waterproof
+  installerIcon: build/icon.ico
+  uninstallerIcon: build/icon.ico
+  installerHeaderIcon: build/icon.ico
+  installerSidebar: build/installerSidebar.bmp
+  uninstallerSidebar: build/uninstallerSidebar.bmp
+  installerHeader: build/installerHeader.bmp
+  deleteAppDataOnUninstall: false
+  runAfterFinish: true
+  unicode: true
+  displayLanguageSelector: false
+  installerLanguages:
+    - zh_CN
+    - en_US
+  include: build/installer.nsh

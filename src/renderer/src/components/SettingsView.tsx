@@ -1,0 +1,279 @@
+import React, { useState } from 'react'
+import { RotateCcw, Save, Moon, Sun, Monitor, Trash2 } from 'lucide-react'
+import type { McpServerConfig, ThemePreference } from '@core/types'
+
+interface SettingsViewProps {
+  config: McpServerConfig
+  themePreference: ThemePreference
+  onChangeTheme: (pref: ThemePreference) => void
+  dataDir: string
+  totalDocs: number
+  totalChunks: number
+  onSaveConfig: (partial: Partial<McpServerConfig>) => Promise<void>
+  onResetDemoData: () => Promise<void>
+  onClearAllData: () => Promise<void>
+}
+
+export const SettingsView: React.FC<SettingsViewProps> = ({
+  config,
+  themePreference,
+  onChangeTheme,
+  dataDir,
+  totalDocs,
+  totalChunks,
+  onSaveConfig,
+  onResetDemoData,
+  onClearAllData
+}) => {
+  const [port, setPort] = useState(String(config.port))
+  const [extEmbedUrl, setExtEmbedUrl] = useState(config.externalEmbeddingUrl ?? '')
+  const [extEmbedModel, setExtEmbedModel] = useState(config.externalEmbeddingModel ?? '')
+  const [extRerankUrl, setExtRerankUrl] = useState(config.externalRerankUrl ?? '')
+  const [extRerankModel, setExtRerankModel] = useState(config.externalRerankModel ?? '')
+  const [savedNotice, setSavedNotice] = useState(false)
+  const [confirmClear, setConfirmClear] = useState(false)
+  const [dataActionNotice, setDataActionNotice] = useState<string | null>(null)
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    const numPort = Math.max(1024, Math.min(65535, Number(port) || 3344))
+    await onSaveConfig({
+      port: numPort,
+      externalEmbeddingUrl: extEmbedUrl.trim() || undefined,
+      externalEmbeddingModel: extEmbedModel.trim() || undefined,
+      externalRerankUrl: extRerankUrl.trim() || undefined,
+      externalRerankModel: extRerankModel.trim() || undefined
+    })
+    setSavedNotice(true)
+    setTimeout(() => setSavedNotice(false), 1800)
+  }
+
+  return (
+    <div className="h-full overflow-y-auto bg-[var(--wp-canvas)] px-10 py-8">
+      <div className="mx-auto max-w-2xl space-y-8">
+        <div className="border-b border-[var(--wp-border)] pb-4">
+          <h1 className="text-[16px] font-semibold text-[var(--wp-text-strong)]">
+            外观与引擎设置
+          </h1>
+          <p className="mt-1 text-[12.5px] text-[var(--wp-text-muted)]">
+            支持 Linear 深色与 Craft/Arc 温润浅色双主题切换，以及可选外部 Ollama / TEI 模型接入。
+          </p>
+        </div>
+
+        {/* 外观主题选择 */}
+        <div className="space-y-3 border-b border-[var(--wp-border)] pb-6">
+          <div className="text-[13px] font-medium text-[var(--wp-text-strong)]">
+            界面主题外观
+          </div>
+          <div className="grid grid-cols-3 gap-2.5">
+            {(
+              [
+                {
+                  key: 'dark',
+                  label: '深色极简 (Linear)',
+                  desc: '深邃石墨色暗房',
+                  icon: <Moon className="h-4 w-4" />
+                },
+                {
+                  key: 'light',
+                  label: '浅色纸感 (Craft / Arc)',
+                  desc: '暖石侧栏 + 纯白画布',
+                  icon: <Sun className="h-4 w-4" />
+                },
+                {
+                  key: 'system',
+                  label: '跟随系统',
+                  desc: '自动同步 Windows 明暗',
+                  icon: <Monitor className="h-4 w-4" />
+                }
+              ] as const
+            ).map((opt) => {
+              const active = themePreference === opt.key
+              return (
+                <button
+                  key={opt.key}
+                  type="button"
+                  onClick={() => onChangeTheme(opt.key)}
+                  className={`flex flex-col items-start gap-1 rounded-lg border p-3 text-left transition ${
+                    active
+                      ? 'border-[var(--wp-accent)] bg-[var(--wp-accent-soft)] text-[var(--wp-text-strong)]'
+                      : 'border-[var(--wp-border)] bg-[var(--wp-sub)] text-[var(--wp-text-secondary)] hover:border-[var(--wp-border-strong)]'
+                  }`}
+                >
+                  <div className="flex items-center gap-2 text-[12.5px] font-medium">
+                    <span className={active ? 'text-[var(--wp-accent)]' : ''}>
+                      {opt.icon}
+                    </span>
+                    <span>{opt.label}</span>
+                  </div>
+                  <div className="text-[11px] text-[var(--wp-text-muted)]">{opt.desc}</div>
+                </button>
+              )
+            })}
+          </div>
+        </div>
+
+        {/* 存储概览 */}
+        <div className="space-y-2 border-b border-[var(--wp-border)] pb-6 text-[12.5px]">
+          <div className="text-[11.5px] font-medium text-[var(--wp-text-muted)]">
+            本地索引目录
+          </div>
+          <div className="font-mono text-[12px] text-[var(--wp-text)]">{dataDir}</div>
+          <div className="text-[var(--wp-text-muted)] tabular-nums">
+            已索引 {totalDocs} 篇文档 · 共 {totalChunks} 个结构化切片
+          </div>
+        </div>
+
+        <form onSubmit={handleSubmit} className="space-y-6">
+          <div className="space-y-3 border-b border-[var(--wp-border)] pb-6">
+            <div className="text-[13px] font-medium text-[var(--wp-text-strong)]">
+              MCP HTTP 监听端口
+            </div>
+            <div className="flex items-center gap-3">
+              <span className="font-mono text-[12.5px] text-[var(--wp-text-muted)]">
+                http://127.0.0.1:
+              </span>
+              <input
+                type="number"
+                value={port}
+                onChange={(e) => setPort(e.target.value)}
+                className="w-28 rounded-md border border-[var(--wp-border-strong)] bg-[var(--wp-sub)] px-3 py-1.5 font-mono text-[12.5px] text-[var(--wp-text-strong)] outline-none focus:border-[var(--wp-accent)]"
+              />
+              <span className="font-mono text-[12.5px] text-[var(--wp-text-muted)]">
+                /mcp
+              </span>
+            </div>
+          </div>
+
+          <div className="space-y-4 border-b border-[var(--wp-border)] pb-6">
+            <div>
+              <div className="text-[13px] font-medium text-[var(--wp-text-strong)]">
+                可选：外部 Rerank / Embedding 模型
+              </div>
+              <div className="mt-0.5 text-[12px] text-[var(--wp-text-muted)]">
+                留空则使用内置零依赖跨语言语义向量与 Cross-Feature 精排；填写后优先请求外部端点，超时自动回退。
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="mb-1 block text-[11.5px] text-[var(--wp-text-muted)]">
+                  Rerank API URL
+                </label>
+                <input
+                  type="text"
+                  value={extRerankUrl}
+                  onChange={(e) => setExtRerankUrl(e.target.value)}
+                  placeholder="http://127.0.0.1:8080/rerank"
+                  className="w-full rounded-md border border-[var(--wp-border-strong)] bg-[var(--wp-sub)] px-3 py-1.5 font-mono text-[12px] text-[var(--wp-text-strong)] placeholder-[var(--wp-text-faint)] outline-none focus:border-[var(--wp-accent)]"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11.5px] text-[var(--wp-text-muted)]">
+                  Rerank 模型名
+                </label>
+                <input
+                  type="text"
+                  value={extRerankModel}
+                  onChange={(e) => setExtRerankModel(e.target.value)}
+                  placeholder="bge-reranker-v2-m3"
+                  className="w-full rounded-md border border-[var(--wp-border-strong)] bg-[var(--wp-sub)] px-3 py-1.5 font-mono text-[12px] text-[var(--wp-text-strong)] placeholder-[var(--wp-text-faint)] outline-none focus:border-[var(--wp-accent)]"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11.5px] text-[var(--wp-text-muted)]">
+                  Embedding API URL
+                </label>
+                <input
+                  type="text"
+                  value={extEmbedUrl}
+                  onChange={(e) => setExtEmbedUrl(e.target.value)}
+                  placeholder="http://127.0.0.1:11434/api/embeddings"
+                  className="w-full rounded-md border border-[var(--wp-border-strong)] bg-[var(--wp-sub)] px-3 py-1.5 font-mono text-[12px] text-[var(--wp-text-strong)] placeholder-[var(--wp-text-faint)] outline-none focus:border-[var(--wp-accent)]"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11.5px] text-[var(--wp-text-muted)]">
+                  Embedding 模型名
+                </label>
+                <input
+                  type="text"
+                  value={extEmbedModel}
+                  onChange={(e) => setExtEmbedModel(e.target.value)}
+                  placeholder="bge-m3"
+                  className="w-full rounded-md border border-[var(--wp-border-strong)] bg-[var(--wp-sub)] px-3 py-1.5 font-mono text-[12px] text-[var(--wp-text-strong)] placeholder-[var(--wp-text-faint)] outline-none focus:border-[var(--wp-accent)]"
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={async () => {
+                  await onResetDemoData()
+                  setConfirmClear(false)
+                  setDataActionNotice('已恢复内置示例知识库 ✓')
+                  setTimeout(() => setDataActionNotice(null), 2200)
+                }}
+                className="flex items-center gap-1.5 rounded-md border border-[var(--wp-border-strong)] px-3 py-1.5 text-[12px] text-[var(--wp-text-secondary)] transition hover:bg-[var(--wp-hover)] hover:text-[var(--wp-text-strong)]"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                恢复内置示例知识库
+              </button>
+
+              {confirmClear ? (
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await onClearAllData()
+                      setConfirmClear(false)
+                      setDataActionNotice('已清空全部本地文档与索引 ✓')
+                      setTimeout(() => setDataActionNotice(null), 2200)
+                    }}
+                    className="flex items-center gap-1 rounded-md bg-rose-600 px-3 py-1.5 text-[12px] font-medium text-white transition hover:bg-rose-500"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    确认清空全部数据
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClear(false)}
+                    className="rounded-md px-2 py-1.5 text-[12px] text-[var(--wp-text-muted)] hover:bg-[var(--wp-hover)]"
+                  >
+                    取消
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmClear(true)}
+                  className="flex items-center gap-1.5 rounded-md border border-rose-500/30 px-3 py-1.5 text-[12px] text-rose-500 transition hover:bg-rose-500/10"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  清空全部文档与索引
+                </button>
+              )}
+
+              {dataActionNotice && (
+                <span className="text-[12px] text-[var(--wp-emerald-text)]">
+                  {dataActionNotice}
+                </span>
+              )}
+            </div>
+
+            <button
+              type="submit"
+              className="flex items-center gap-1.5 rounded-md bg-[var(--wp-accent)] px-4 py-1.5 text-[12.5px] font-medium text-[var(--wp-accent-ink)] transition hover:opacity-90"
+            >
+              <Save className="h-3.5 w-3.5" />
+              {savedNotice ? '已保存 ✓' : '保存配置'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  )
+}

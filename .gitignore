@@ -1,0 +1,31 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build & Electron outputs
+out/
+dist/
+release/
+resources/bin/
+*.tsbuildinfo
+
+# Local model weights & runtime data
+*.gguf
+*.bin
+*.sqlite
+*.db
+
+# Logs & OS files
+*.log
+npm-debug.log*
+pnpm-debug.log*
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Editor & Test cache
+.vscode/*
+!.vscode/extensions.json
+.idea/
+coverage/
+.vitest/

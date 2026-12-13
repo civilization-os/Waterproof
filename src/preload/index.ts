@@ -1,0 +1,85 @@
+import { contextBridge, ipcRenderer } from 'electron'
+import type {
+  McpCallLog,
+  McpServerStatus,
+  WaterproofApi
+} from '../core/types'
+
+const api: WaterproofApi = {
+  kb: {
+    getSnapshot: () => ipcRenderer.invoke('kb:getSnapshot'),
+    getDocChunks: (docId) => ipcRenderer.invoke('kb:getDocChunks', docId),
+    createCollection: (name, description, mcpExposed) =>
+      ipcRenderer.invoke('kb:createCollection', name, description, mcpExposed),
+    toggleCollectionMcp: (collectionId, exposed) =>
+      ipcRenderer.invoke('kb:toggleCollectionMcp', collectionId, exposed),
+    upsertDocument: (input) => ipcRenderer.invoke('kb:upsertDocument', input),
+    deleteDocument: (docId) => ipcRenderer.invoke('kb:deleteDocument', docId),
+    importFilesDialog: (collectionId) => ipcRenderer.invoke('kb:importFilesDialog', collectionId),
+    importFolderDialog: (collectionId) => ipcRenderer.invoke('kb:importFolderDialog', collectionId),
+    resetDemoData: () => ipcRenderer.invoke('kb:resetDemoData'),
+    clearAllData: () => ipcRenderer.invoke('kb:clearAllData'),
+    onChanged: (cb) => {
+      const listener = () => cb()
+      ipcRenderer.on('kb:changed', listener)
+      return () => ipcRenderer.removeListener('kb:changed', listener)
+    }
+  },
+  rag: {
+    search: (options) => ipcRenderer.invoke('rag:search', options)
+  },
+  mcp: {
+    getState: () => ipcRenderer.invoke('mcp:getState'),
+    toggleServer: (enabled) => ipcRenderer.invoke('mcp:toggleServer', enabled),
+    toggleTool: (toolName, enabled) => ipcRenderer.invoke('mcp:toggleTool', toolName, enabled),
+    updateConfig: (partial) => ipcRenderer.invoke('mcp:updateConfig', partial),
+    clearLogs: () => ipcRenderer.invoke('mcp:clearLogs'),
+    runSelfTest: (query) => ipcRenderer.invoke('mcp:runSelfTest', query),
+    onLogAdded: (cb) => {
+      const listener = (_: Electron.IpcRendererEvent, log: McpCallLog) => cb(log)
+      ipcRenderer.on('mcp:log-added', listener)
+      return () => ipcRenderer.removeListener('mcp:log-added', listener)
+    },
+    onStatusChanged: (cb) => {
+      const listener = (_: Electron.IpcRendererEvent, status: McpServerStatus) => cb(status)
+      ipcRenderer.on('mcp:status-changed', listener)
+      return () => ipcRenderer.removeListener('mcp:status-changed', listener)
+    }
+  },
+  app: {
+    platform: process.platform,
+    setTheme: (resolvedTheme, preference) =>
+      ipcRenderer.invoke('app:setTheme', resolvedTheme, preference)
+  },
+  models: {
+    getState: () => ipcRenderer.invoke('models:getState'),
+    setTier: (tier) => ipcRenderer.invoke('models:setTier', tier),
+    setMirror: (mirror) => ipcRenderer.invoke('models:setMirror', mirror),
+    setLlmDisambiguation: (enabled) =>
+      ipcRenderer.invoke('models:setLlmDisambiguation', enabled),
+    downloadModel: (modelId) => ipcRenderer.invoke('models:downloadModel', modelId),
+    downloadTierBundle: (tier) => ipcRenderer.invoke('models:downloadTierBundle', tier),
+    cancelDownload: (modelId) => ipcRenderer.invoke('models:cancelDownload', modelId),
+    deleteModel: (modelId) => ipcRenderer.invoke('models:deleteModel', modelId),
+    importCustomGguf: (role) => ipcRenderer.invoke('models:importCustomGguf', role),
+    reindexAllDocuments: () => ipcRenderer.invoke('models:reindexAllDocuments'),
+    onDownloadProgress: (cb) => {
+      const listener = (
+        _: Electron.IpcRendererEvent,
+        payload: Parameters<Parameters<WaterproofApi['models']['onDownloadProgress']>[0]>[0]
+      ) => cb(payload)
+      ipcRenderer.on('models:download-progress', listener)
+      return () => ipcRenderer.removeListener('models:download-progress', listener)
+    },
+    onEngineChanged: (cb) => {
+      const listener = (
+        _: Electron.IpcRendererEvent,
+        status: Parameters<Parameters<WaterproofApi['models']['onEngineChanged']>[0]>[0]
+      ) => cb(status)
+      ipcRenderer.on('models:engine-changed', listener)
+      return () => ipcRenderer.removeListener('models:engine-changed', listener)
+    }
+  }
+}
+
+contextBridge.exposeInMainWorld('waterproof', api)

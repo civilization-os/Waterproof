@@ -1,0 +1,248 @@
+@import "tailwindcss";
+@import "katex/dist/katex.min.css";
+
+@layer base {
+  :root,
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --wp-sidebar: #0b0c0e;
+    --wp-canvas: #111216;
+    --wp-sub: #0d0e12;
+    --wp-elevated: #14161b;
+    --wp-input: #121419;
+    --wp-space: #090a0d;
+    --wp-code-bg: #0e1014;
+    --wp-hud: rgba(17, 18, 22, 0.86);
+    --wp-border: rgba(255, 255, 255, 0.06);
+    --wp-border-soft: rgba(255, 255, 255, 0.04);
+    --wp-border-strong: rgba(255, 255, 255, 0.13);
+    --wp-hover: rgba(255, 255, 255, 0.035);
+    --wp-active: rgba(255, 255, 255, 0.065);
+    --wp-text: #eceef2;
+    --wp-text-strong: #ffffff;
+    --wp-text-secondary: #b8becc;
+    --wp-text-muted: #7d8392;
+    --wp-text-faint: #5d6372;
+    --wp-accent: #7c8cff;
+    --wp-accent-ink: #0b0c0e;
+    --wp-accent-text: #b3bcff;
+    --wp-accent-soft: rgba(124, 140, 255, 0.14);
+    --wp-emerald: #34d399;
+    --wp-emerald-text: #6ee7b7;
+    --wp-emerald-soft: rgba(52, 211, 153, 0.12);
+    --wp-scrollbar: rgba(255, 255, 255, 0.08);
+    --wp-scrollbar-hover: rgba(255, 255, 255, 0.18);
+  }
+
+  :root[data-theme="light"] {
+    color-scheme: light;
+    --wp-sidebar: #f2f1ee;
+    --wp-canvas: #ffffff;
+    --wp-sub: #f6f5f2;
+    --wp-elevated: #ffffff;
+    --wp-input: #eae8e3;
+    --wp-space: #f7f6f3;
+    --wp-code-bg: #f8f7f5;
+    --wp-hud: rgba(255, 255, 255, 0.9);
+    --wp-border: rgba(15, 23, 42, 0.08);
+    --wp-border-soft: rgba(15, 23, 42, 0.045);
+    --wp-border-strong: rgba(15, 23, 42, 0.16);
+    --wp-hover: rgba(15, 23, 42, 0.04);
+    --wp-active: rgba(15, 23, 42, 0.075);
+    --wp-text: #18181b;
+    --wp-text-strong: #09090b;
+    --wp-text-secondary: #3f3f46;
+    --wp-text-muted: #71717a;
+    --wp-text-faint: #a1a1aa;
+    --wp-accent: #4f46e5;
+    --wp-accent-ink: #ffffff;
+    --wp-accent-text: #4338ca;
+    --wp-accent-soft: rgba(79, 70, 229, 0.1);
+    --wp-emerald: #059669;
+    --wp-emerald-text: #047857;
+    --wp-emerald-soft: rgba(5, 150, 105, 0.1);
+    --wp-scrollbar: rgba(15, 23, 42, 0.12);
+    --wp-scrollbar-hover: rgba(15, 23, 42, 0.24);
+  }
+
+  * {
+    box-sizing: border-box;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    background-color: var(--wp-sidebar);
+    color: var(--wp-text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", Inter, sans-serif;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    -webkit-font-smoothing: antialiased;
+  }
+}
+
+.app-drag {
+  -webkit-app-region: drag;
+}
+
+.app-no-drag {
+  -webkit-app-region: no-drag;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--wp-scrollbar);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--wp-scrollbar-hover);
+}
+
+/* 富文本 Markdown 阅读排版系统 */
+.wp-prose {
+  color: var(--wp-text);
+  font-size: 14px;
+  line-height: 1.75;
+}
+
+.wp-prose > *:first-child {
+  margin-top: 0;
+}
+
+.wp-prose h1 {
+  font-size: 1.55rem;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  color: var(--wp-text-strong);
+  margin: 0.25rem 0 1rem;
+  padding-bottom: 0.5rem;
+  border-bottom: 1px solid var(--wp-border);
+}
+
+.wp-prose h2 {
+  font-size: 1.2rem;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  color: var(--wp-text-strong);
+  margin: 1.65rem 0 0.7rem;
+}
+
+.wp-prose h3 {
+  font-size: 1.04rem;
+  font-weight: 600;
+  color: var(--wp-text-strong);
+  margin: 1.25rem 0 0.5rem;
+}
+
+.wp-prose p {
+  margin: 0.65rem 0;
+}
+
+.wp-prose ul,
+.wp-prose ol {
+  margin: 0.6rem 0;
+  padding-left: 1.45rem;
+}
+
+.wp-prose ul {
+  list-style-type: disc;
+}
+
+.wp-prose ol {
+  list-style-type: decimal;
+}
+
+.wp-prose li {
+  margin: 0.3rem 0;
+}
+
+.wp-prose li input[type="checkbox"] {
+  accent-color: var(--wp-accent);
+  margin-right: 0.45rem;
+}
+
+.wp-prose strong {
+  color: var(--wp-text-strong);
+  font-weight: 600;
+}
+
+.wp-prose hr {
+  border: 0;
+  border-top: 1px solid var(--wp-border);
+  margin: 1.4rem 0;
+}
+
+.wp-prose table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 1rem 0;
+  font-size: 13px;
+}
+
+.wp-prose th,
+.wp-prose td {
+  border: 1px solid var(--wp-border);
+  padding: 0.5rem 0.75rem;
+  text-align: left;
+}
+
+.wp-prose th {
+  background-color: var(--wp-sub);
+  color: var(--wp-text-strong);
+  font-weight: 600;
+}
+
+.wp-prose tr:hover td {
+  background-color: var(--wp-hover);
+}
+
+.wp-prose .katex-display {
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 0.75rem 1rem;
+  margin: 0.9rem 0;
+  border-radius: 8px;
+  border: 1px solid var(--wp-border);
+  background-color: var(--wp-sub);
+}
+
+/* 代码语法高亮（适配深/浅双主题） */
+:root[data-theme="dark"] .hljs-keyword,
+:root[data-theme="dark"] .hljs-selector-tag { color: #c792ea; }
+:root[data-theme="dark"] .hljs-string,
+:root[data-theme="dark"] .hljs-attr { color: #c3e88d; }
+:root[data-theme="dark"] .hljs-number,
+:root[data-theme="dark"] .hljs-literal { color: #f78c6c; }
+:root[data-theme="dark"] .hljs-title,
+:root[data-theme="dark"] .hljs-function { color: #82aaff; }
+:root[data-theme="dark"] .hljs-type,
+:root[data-theme="dark"] .hljs-built_in { color: #ffcb6b; }
+:root[data-theme="dark"] .hljs-comment { color: #676e95; font-style: italic; }
+
+:root[data-theme="light"] .hljs-keyword,
+:root[data-theme="light"] .hljs-selector-tag { color: #7c3aed; }
+:root[data-theme="light"] .hljs-string,
+:root[data-theme="light"] .hljs-attr { color: #059669; }
+:root[data-theme="light"] .hljs-number,
+:root[data-theme="light"] .hljs-literal { color: #d97706; }
+:root[data-theme="light"] .hljs-title,
+:root[data-theme="light"] .hljs-function { color: #2563eb; }
+:root[data-theme="light"] .hljs-type,
+:root[data-theme="light"] .hljs-built_in { color: #0284c7; }
+:root[data-theme="light"] .hljs-comment { color: #9ca3af; font-style: italic; }
