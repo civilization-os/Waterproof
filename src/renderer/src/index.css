@@ -32,6 +32,24 @@
     --wp-emerald-soft: rgba(52, 211, 153, 0.12);
     --wp-scrollbar: rgba(255, 255, 255, 0.08);
     --wp-scrollbar-hover: rgba(255, 255, 255, 0.18);
+
+    /* 轻拟物物理材质与光影令牌 (Dark) */
+    --wp-paper-bg: linear-gradient(180deg, #16181f 0%, #13151b 100%);
+    --wp-paper-edge: rgba(255, 255, 255, 0.07);
+    --wp-oled-bg: linear-gradient(180deg, #090b10 0%, #0c0f16 100%);
+    --wp-oled-border: rgba(124, 140, 255, 0.22);
+    --wp-shadow-card:
+      0 1px 0 rgba(255, 255, 255, 0.05) inset,
+      0 8px 20px -12px rgba(0, 0, 0, 0.7),
+      0 2px 6px -2px rgba(0, 0, 0, 0.45);
+    --wp-shadow-paper:
+      0 1px 0 rgba(255, 255, 255, 0.04) inset,
+      0 18px 40px -22px rgba(0, 0, 0, 0.8),
+      0 2px 8px -2px rgba(0, 0, 0, 0.5);
+    --wp-shadow-recessed:
+      inset 0 2px 5px rgba(0, 0, 0, 0.55),
+      0 1px 0 rgba(255, 255, 255, 0.04);
+    --wp-dot-grid-color: rgba(255, 255, 255, 0.045);
   }
 
   :root[data-theme="light"] {
@@ -63,6 +81,24 @@
     --wp-emerald-soft: rgba(5, 150, 105, 0.1);
     --wp-scrollbar: rgba(15, 23, 42, 0.12);
     --wp-scrollbar-hover: rgba(15, 23, 42, 0.24);
+
+    /* 轻拟物物理材质与光影令牌 (Light) */
+    --wp-paper-bg: linear-gradient(180deg, #ffffff 0%, #fcfbf8 100%);
+    --wp-paper-edge: rgba(15, 23, 42, 0.09);
+    --wp-oled-bg: linear-gradient(180deg, #13161d 0%, #181c25 100%);
+    --wp-oled-border: rgba(79, 70, 229, 0.28);
+    --wp-shadow-card:
+      0 1px 0 rgba(255, 255, 255, 0.9) inset,
+      0 8px 18px -12px rgba(15, 23, 42, 0.18),
+      0 1px 3px rgba(15, 23, 42, 0.06);
+    --wp-shadow-paper:
+      0 1px 0 rgba(255, 255, 255, 0.95) inset,
+      0 16px 36px -22px rgba(15, 23, 42, 0.22),
+      0 2px 6px rgba(15, 23, 42, 0.06);
+    --wp-shadow-recessed:
+      inset 0 2px 4px rgba(15, 23, 42, 0.08),
+      0 1px 0 rgba(255, 255, 255, 0.7);
+    --wp-dot-grid-color: rgba(15, 23, 42, 0.055);
   }
 
   * {
@@ -246,3 +282,151 @@
 :root[data-theme="light"] .hljs-type,
 :root[data-theme="light"] .hljs-built_in { color: #0284c7; }
 :root[data-theme="light"] .hljs-comment { color: #9ca3af; font-style: italic; }
+
+/* =========================================================
+   轻拟物物理隐喻样式系统 (Tactile Minimalism)
+   ========================================================= */
+
+/* 微凹点阵底槽（桌面面板 / 硬件插槽底板 / 调音台区） */
+.wp-tactile-well {
+  background-color: var(--wp-sub);
+  background-image: radial-gradient(circle, var(--wp-dot-grid-color) 1px, transparent 1.5px);
+  background-size: 16px 16px;
+  box-shadow: var(--wp-shadow-recessed);
+}
+
+/* 实体微凸倒角卡片（算力模块 / 切片索引卡） */
+.wp-tactile-card {
+  background-color: var(--wp-elevated);
+  border: 1px solid var(--wp-border);
+  box-shadow: var(--wp-shadow-card);
+}
+
+/* 书桌阅读纸张（精装文档页） */
+.wp-paper-sheet {
+  background: var(--wp-paper-bg);
+  border: 1px solid var(--wp-paper-edge);
+  box-shadow: var(--wp-shadow-paper);
+}
+
+/* 硬件 OLED 监视器显示屏（在浅色模式下也保持独立深色屏幕对比度） */
+.wp-oled-panel {
+  color-scheme: dark;
+  color: #e6ebf5;
+  background:
+    repeating-linear-gradient(
+      0deg,
+      rgba(255, 255, 255, 0.018) 0 1px,
+      transparent 1px 3px
+    ),
+    var(--wp-oled-bg);
+  border: 1px solid var(--wp-oled-border);
+  box-shadow:
+    inset 0 2px 10px rgba(0, 0, 0, 0.65),
+    0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+/* 硬件 LED 状态点 */
+.wp-led-online {
+  background-color: var(--wp-emerald);
+  box-shadow: 0 0 8px color-mix(in oklab, var(--wp-emerald) 65%, transparent);
+}
+
+/* 全局键盘高对比度焦点环 */
+:where(button, [role="switch"], input[type="checkbox"]):focus-visible {
+  outline: 2px solid var(--wp-accent);
+  outline-offset: 2px;
+}
+
+/* 精密调音台推子 Slider（遵循 modern-web-guidance slider 规范） */
+.wp-fader-range {
+  --slider-track-size: 6px;
+  --slider-thumb-size: 16px;
+  --slider-track-radius: 999px;
+  --slider-thumb-radius: 5px;
+  --slider-track-color: color-mix(in oklab, var(--wp-border-strong) 85%, transparent);
+  --slider-fill-color: var(--wp-accent);
+  --slider-thumb-color: var(--wp-elevated);
+  --slider-direction: to right;
+
+  --attr-min: 0;
+  --attr-max: 100;
+  --control-value: 50;
+  --slider-progress: calc(
+    progress(var(--control-value), var(--attr-min), var(--attr-max)) * 100%
+  );
+
+  -webkit-appearance: none;
+  appearance: none;
+  inline-size: 100%;
+  block-size: 26px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+@supports not (opacity: progress(1, 0, 100)) {
+  .wp-fader-range {
+    --slider-progress: calc(
+      (var(--control-value) - var(--attr-min)) /
+      (var(--attr-max) - var(--attr-min)) * 100%
+    );
+  }
+}
+
+.wp-fader-range:focus-visible {
+  outline: 2px solid var(--slider-fill-color);
+  outline-offset: 3px;
+  border-radius: 6px;
+}
+
+/* WebKit / Chromium (Electron) */
+.wp-fader-range::-webkit-slider-runnable-track {
+  block-size: var(--slider-track-size);
+  border-radius: var(--slider-track-radius);
+  border: 1px solid var(--wp-border);
+  background: linear-gradient(
+    var(--slider-direction),
+    var(--slider-fill-color) var(--slider-progress),
+    var(--slider-track-color) var(--slider-progress)
+  );
+}
+
+.wp-fader-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  inline-size: 12px;
+  block-size: 18px;
+  margin-block-start: calc((var(--slider-track-size) - 18px) / 2 - 1px);
+  border-radius: var(--slider-thumb-radius);
+  border: 1px solid var(--wp-border-strong);
+  background: var(--slider-thumb-color);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.35),
+    0 2px 4px rgba(0, 0, 0, 0.28);
+}
+
+/* Firefox */
+.wp-fader-range::-moz-range-track {
+  block-size: var(--slider-track-size);
+  border-radius: var(--slider-track-radius);
+  border: 1px solid var(--wp-border);
+  background: var(--slider-track-color);
+}
+
+.wp-fader-range::-moz-range-progress {
+  block-size: var(--slider-track-size);
+  border-radius: var(--slider-track-radius);
+  background: var(--slider-fill-color);
+}
+
+.wp-fader-range::-moz-range-thumb {
+  inline-size: 12px;
+  block-size: 18px;
+  border-radius: var(--slider-thumb-radius);
+  border: 1px solid var(--wp-border-strong);
+  background: var(--slider-thumb-color);
+  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.28);
+}

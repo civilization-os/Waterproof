@@ -137,78 +137,194 @@ export const ModelsView: React.FC = () => {
     llm: 'LLM 消歧改写'
   }
 
+  const activeTierPreset =
+    tiers.find((t) => t.id === engine.activeTier) ?? tiers[0]
+  const baySpecs: Array<{
+    bay: string
+    role: ModelRole
+    label: string
+    modelId: string | null
+  }> = [
+    {
+      bay: 'BAY 01',
+      role: 'embedding',
+      label: '向量编码槽',
+      modelId: activeTierPreset?.embeddingModelId ?? null
+    },
+    {
+      bay: 'BAY 02',
+      role: 'rerank',
+      label: '交叉精排槽',
+      modelId: activeTierPreset?.rerankModelId ?? null
+    },
+    {
+      bay: 'BAY 03',
+      role: 'llm',
+      label: '消歧改写槽',
+      modelId: activeTierPreset?.llmModelId ?? null
+    }
+  ]
+
+  const totalVramGB =
+    hardware.gpus.reduce((sum, g) => sum + (g.vramMB || 0), 0) / 1024
+
   return (
     <div className="flex h-full min-h-0 flex-col overflow-y-auto bg-[var(--wp-canvas)]">
-      {/* 顶部硬件画像与引擎控制条 */}
+      {/* 顶部硬件 OLED 监视器控制台 */}
       <div className="border-b border-[var(--wp-border)] px-8 py-5">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div>
-            <div className="flex items-center gap-2.5">
-              <Cpu className="h-4 w-4 text-[var(--wp-accent)]" />
-              <h1 className="text-[15px] font-semibold text-[var(--wp-text-strong)]">
-                内置 llama.cpp 本地模型引擎
-              </h1>
-              <span className="flex items-center gap-1.5 rounded bg-[var(--wp-emerald-soft)] px-2 py-0.5 font-mono text-[11px] uppercase text-[var(--wp-emerald-text)]">
-                <span className="h-1.5 w-1.5 rounded-full bg-[var(--wp-emerald)]" />
-                {engine.backend === 'fallback'
-                  ? '内置兜底模式'
-                  : `${engine.backend} 加速就绪`}
-              </span>
+        <div className="wp-oled-panel rounded-xl p-5">
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <span className="wp-led-online h-2 w-2 rounded-full" />
+                <Cpu className="h-4 w-4 text-[#8fa0ff]" />
+                <h1 className="text-[14.5px] font-semibold tracking-tight text-white">
+                  LOCAL COMPUTE MONITOR · llama.cpp
+                </h1>
+                <span className="rounded border border-emerald-400/30 bg-emerald-500/15 px-2 py-0.5 font-mono text-[10.5px] uppercase text-emerald-300">
+                  {engine.backend === 'fallback'
+                    ? 'FALLBACK MODE'
+                    : `${engine.backend} READY`}
+                </span>
+                <span className="rounded border border-indigo-400/30 bg-indigo-500/15 px-2 py-0.5 font-mono text-[10.5px] uppercase text-indigo-200">
+                  TIER · {engine.activeTier}
+                </span>
+              </div>
+
+              <div className="mt-3 grid grid-cols-1 gap-2 font-mono text-[11.5px] text-slate-300 sm:grid-cols-3">
+                <div className="rounded-md border border-white/10 bg-white/[0.03] px-3 py-2">
+                  <div className="text-[10px] uppercase tracking-wider text-slate-400">
+                    Processor & Threads
+                  </div>
+                  <div className="mt-0.5 truncate text-slate-100">
+                    {hardware.cpuModel} · {hardware.cpuCores}T
+                  </div>
+                </div>
+                <div className="rounded-md border border-white/10 bg-white/[0.03] px-3 py-2">
+                  <div className="text-[10px] uppercase tracking-wider text-slate-400">
+                    Memory & VRAM
+                  </div>
+                  <div className="mt-0.5 truncate text-slate-100 tabular-nums">
+                    {hardware.totalRamGB} GB RAM
+                    {totalVramGB > 0 ? ` · ${totalVramGB.toFixed(1)} GB VRAM` : ' · 共享内存'}
+                  </div>
+                </div>
+                <div className="rounded-md border border-white/10 bg-white/[0.03] px-3 py-2">
+                  <div className="text-[10px] uppercase tracking-wider text-slate-400">
+                    Accelerator / Advisor
+                  </div>
+                  <div className="mt-0.5 truncate text-indigo-200" title={hardware.reason}>
+                    {hardware.gpus[0]?.name ?? hardware.reason}
+                  </div>
+                </div>
+              </div>
+
+              <p className="mt-2.5 font-mono text-[11px] text-slate-400">
+                ADVISOR &gt; {hardware.reason}
+              </p>
             </div>
-            <p className="mt-1.5 text-[12px] text-[var(--wp-text-muted)]">
-              {hardware.cpuModel} ({hardware.cpuCores} 线程) · {hardware.totalRamGB} GB 内存
-              {hardware.gpus.length > 0 &&
-                ` · ${hardware.gpus
-                  .map(
-                    (g) =>
-                      `${g.name}${g.vramMB > 0 ? ` (${(g.vramMB / 1024).toFixed(1)} GB)` : ''}`
-                  )
-                  .join(' / ')}`}
-            </p>
-            <p className="mt-1 text-[12px] text-[var(--wp-accent-text)]">
-              硬件自检建议：{hardware.reason}
-            </p>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {/* 下载镜像切换 */}
+              <div className="flex rounded-md border border-white/15 bg-black/40 p-0.5 text-[11.5px]">
+                <button
+                  onClick={async () => {
+                    await window.waterproof.models.setMirror('hf-mirror')
+                    await refresh()
+                  }}
+                  className={`rounded px-2.5 py-1 transition ${
+                    mirror === 'hf-mirror'
+                      ? 'bg-white/15 font-medium text-white'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  hf-mirror 国内镜像
+                </button>
+                <button
+                  onClick={async () => {
+                    await window.waterproof.models.setMirror('huggingface')
+                    await refresh()
+                  }}
+                  className={`rounded px-2.5 py-1 transition ${
+                    mirror === 'huggingface'
+                      ? 'bg-white/15 font-medium text-white'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  HuggingFace
+                </button>
+              </div>
+
+              <button
+                onClick={handleReindex}
+                disabled={reindexing}
+                className="flex items-center gap-1.5 rounded-md bg-[var(--wp-accent)] px-3 py-1.5 text-[12px] font-medium text-[var(--wp-accent-ink)] shadow-sm transition hover:opacity-90 disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${reindexing ? 'animate-spin' : ''}`} />
+                {reindexing ? '重建向量中...' : '重建知识库向量'}
+              </button>
+            </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            {/* 下载镜像切换 */}
-            <div className="flex rounded-md border border-[var(--wp-border)] bg-[var(--wp-sub)] p-0.5 text-[11.5px]">
-              <button
-                onClick={async () => {
-                  await window.waterproof.models.setMirror('hf-mirror')
-                  await refresh()
-                }}
-                className={`rounded px-2.5 py-1 transition ${
-                  mirror === 'hf-mirror'
-                    ? 'bg-[var(--wp-active)] font-medium text-[var(--wp-text-strong)]'
-                    : 'text-[var(--wp-text-muted)] hover:text-[var(--wp-text-strong)]'
-                }`}
-              >
-                hf-mirror 国内镜像
-              </button>
-              <button
-                onClick={async () => {
-                  await window.waterproof.models.setMirror('huggingface')
-                  await refresh()
-                }}
-                className={`rounded px-2.5 py-1 transition ${
-                  mirror === 'huggingface'
-                    ? 'bg-[var(--wp-active)] font-medium text-[var(--wp-text-strong)]'
-                    : 'text-[var(--wp-text-muted)] hover:text-[var(--wp-text-strong)]'
-                }`}
-              >
-                HuggingFace
-              </button>
-            </div>
-
-            <button
-              onClick={handleReindex}
-              disabled={reindexing}
-              className="flex items-center gap-1.5 rounded-md bg-[var(--wp-accent)] px-3 py-1.5 text-[12px] font-medium text-[var(--wp-accent-ink)] transition hover:opacity-90 disabled:opacity-50"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${reindexing ? 'animate-spin' : ''}`} />
-              {reindexing ? '重建向量中...' : '重建知识库向量'}
-            </button>
+          {/* 3-Bay 模型槽位实时插卡状态条 */}
+          <div className="mt-4 grid grid-cols-1 gap-2.5 border-t border-white/10 pt-3.5 md:grid-cols-3">
+            {baySpecs.map((bay) => {
+              const status = bay.modelId
+                ? models.find((m) => m.spec.id === bay.modelId)
+                : undefined
+              const disabledByToggle =
+                bay.role === 'llm' && !state.enableLocalLlmDisambiguation
+              const loaded = Boolean(status?.loadedInEngine && !disabledByToggle)
+              const installed = Boolean(status?.installed)
+              return (
+                <div
+                  key={bay.bay}
+                  className="flex items-center justify-between gap-2 rounded-lg border border-white/10 bg-black/30 px-3 py-2 font-mono text-[11px]"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="text-[10px] text-slate-400">{bay.bay}</span>
+                      <span className="text-slate-200">{bay.label}</span>
+                    </div>
+                    <div className="mt-0.5 truncate text-[11px] text-slate-400">
+                      {disabledByToggle
+                        ? '已旁路 (规则消歧)'
+                        : status?.spec.name ?? '内置轻量算法接管'}
+                    </div>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <span
+                      className={`h-2 w-2 rounded-full ${
+                        loaded
+                          ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.8)]'
+                          : installed && !disabledByToggle
+                            ? 'bg-amber-400'
+                            : 'bg-slate-600'
+                      }`}
+                    />
+                    <span
+                      className={`text-[10px] uppercase ${
+                        loaded
+                          ? 'text-emerald-300'
+                          : installed && !disabledByToggle
+                            ? 'text-amber-300'
+                            : 'text-slate-400'
+                      }`}
+                    >
+                      {disabledByToggle
+                        ? 'BYPASS'
+                        : loaded
+                          ? 'ACTIVE'
+                          : installed
+                            ? 'READY'
+                            : bay.modelId
+                              ? 'EMPTY'
+                              : 'BUILTIN'}
+                    </span>
+                  </div>
+                </div>
+              )
+            })}
           </div>
         </div>
 
@@ -219,43 +335,59 @@ export const ModelsView: React.FC = () => {
         )}
       </div>
 
-      {/* 四档硬件自适应模型组合选择 */}
-      <div className="border-b border-[var(--wp-border)] px-8 py-5">
-        <div className="mb-3 flex items-center justify-between">
+      {/* 四档硬件自适应模型组合插槽 */}
+      <div className="wp-tactile-well border-b border-[var(--wp-border)] px-8 py-5">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-[12.5px] font-medium text-[var(--wp-text-strong)]">
             <Zap className="h-3.5 w-3.5 text-[var(--wp-accent)]" />
-            <span>硬件自适应模型组合</span>
+            <span>硬件自适应模型卡组（点击切换槽位组合）</span>
             <button
               onClick={async () => {
                 await window.waterproof.models.setTier('auto')
                 await refresh()
               }}
-              className={`ml-2 rounded px-2 py-0.5 text-[11px] transition ${
+              className={`ml-1 rounded px-2 py-0.5 font-mono text-[11px] transition ${
                 selectedTier === 'auto'
-                  ? 'bg-[var(--wp-accent-soft)] text-[var(--wp-accent-text)]'
-                  : 'bg-[var(--wp-hover)] text-[var(--wp-text-muted)] hover:text-[var(--wp-text-strong)]'
+                  ? 'bg-[var(--wp-accent-soft)] text-[var(--wp-accent-text)] ring-1 ring-[var(--wp-accent)]/30'
+                  : 'bg-[var(--wp-elevated)] text-[var(--wp-text-muted)] hover:text-[var(--wp-text-strong)]'
               }`}
             >
-              自动匹配 ({hardware.recommendedTier.toUpperCase()})
+              AUTO · {hardware.recommendedTier.toUpperCase()}
             </button>
           </div>
 
-          <label className="flex cursor-pointer items-center gap-2 text-[12px] text-[var(--wp-text-secondary)]">
-            <input
-              type="checkbox"
-              checked={state.enableLocalLlmDisambiguation}
-              onChange={async (e) => {
-                await window.waterproof.models.setLlmDisambiguation(e.target.checked)
+          <div className="flex items-center gap-2.5 text-[12px] text-[var(--wp-text-secondary)]">
+            <span id="llm-disambig-label">启用本地 Qwen GGUF 意图消歧改写</span>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={state.enableLocalLlmDisambiguation}
+              aria-labelledby="llm-disambig-label"
+              onClick={async () => {
+                await window.waterproof.models.setLlmDisambiguation(
+                  !state.enableLocalLlmDisambiguation
+                )
                 await refresh()
               }}
-              className="accent-[var(--wp-accent)]"
-            />
-            启用本地 Qwen GGUF 意图消歧改写
-          </label>
+              className="relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border border-[var(--wp-border-strong)] transition"
+              style={{
+                backgroundColor: state.enableLocalLlmDisambiguation
+                  ? 'var(--wp-accent)'
+                  : 'var(--wp-input)',
+                boxShadow: 'var(--wp-shadow-recessed)'
+              }}
+            >
+              <span
+                className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow transition ${
+                  state.enableLocalLlmDisambiguation ? 'translate-x-[18px]' : 'translate-x-0.5'
+                }`}
+              />
+            </button>
+          </div>
         </div>
 
-        <div className="grid grid-cols-4 gap-3">
-          {tiers.map((tier) => {
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          {tiers.map((tier, idx) => {
             const isEffective = engine.activeTier === tier.id
             const isRecommended = hardware.recommendedTier === tier.id
             const missing = tierHasMissingModels(tier.id)
@@ -266,22 +398,34 @@ export const ModelsView: React.FC = () => {
                   await window.waterproof.models.setTier(tier.id)
                   await refresh()
                 }}
-                className={`flex cursor-pointer flex-col justify-between rounded-lg border p-3.5 transition ${
+                className={`wp-tactile-card flex cursor-pointer flex-col justify-between rounded-xl p-3.5 transition ${
                   isEffective
-                    ? 'border-[var(--wp-accent)] bg-[var(--wp-accent-soft)]'
-                    : 'border-[var(--wp-border)] bg-[var(--wp-sub)] hover:border-[var(--wp-border-strong)]'
+                    ? 'border-[var(--wp-accent)] ring-1 ring-[var(--wp-accent)]/35'
+                    : 'hover:border-[var(--wp-border-strong)]'
                 }`}
               >
                 <div>
+                  <div className="mb-1.5 flex items-center justify-between font-mono text-[10px] text-[var(--wp-text-faint)]">
+                    <span>SLOT 0{idx + 1}</span>
+                    <span className="flex items-center gap-1.5">
+                      {isRecommended && (
+                        <span className="rounded bg-[var(--wp-emerald-soft)] px-1.5 py-0.5 font-sans text-[10px] text-[var(--wp-emerald-text)]">
+                          本机推荐
+                        </span>
+                      )}
+                      <span
+                        className={`h-2 w-2 rounded-full ${
+                          isEffective
+                            ? 'wp-led-online'
+                            : 'bg-[var(--wp-border-strong)]'
+                        }`}
+                      />
+                    </span>
+                  </div>
                   <div className="flex items-center justify-between gap-1">
-                    <span className="text-[13px] font-semibold text-[var(--wp-text-strong)]">
+                    <span className="text-[13.5px] font-semibold text-[var(--wp-text-strong)]">
                       {tier.name}
                     </span>
-                    {isRecommended && (
-                      <span className="rounded bg-[var(--wp-emerald-soft)] px-1.5 py-0.5 text-[10px] text-[var(--wp-emerald-text)]">
-                        本机推荐
-                      </span>
-                    )}
                   </div>
                   <div className="mt-1 font-mono text-[11px] text-[var(--wp-accent-text)]">
                     {tier.badge}
@@ -300,7 +444,7 @@ export const ModelsView: React.FC = () => {
                       await window.waterproof.models.downloadTierBundle(tier.id)
                       await refresh()
                     }}
-                    className="mt-3 flex w-full items-center justify-center gap-1.5 rounded border border-[var(--wp-border-strong)] bg-[var(--wp-canvas)] py-1.5 text-[11.5px] text-[var(--wp-text-strong)] transition hover:border-[var(--wp-accent)]"
+                    className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-md border border-[var(--wp-border-strong)] bg-[var(--wp-sub)] py-1.5 text-[11.5px] font-medium text-[var(--wp-text-strong)] transition hover:border-[var(--wp-accent)]"
                   >
                     <Download className="h-3 w-3 text-[var(--wp-accent)]" />
                     一键拉取本档模型

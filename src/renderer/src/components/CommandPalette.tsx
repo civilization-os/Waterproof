@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
-import { Search, FileText, Sparkles, Orbit, Server, Sun, Moon } from 'lucide-react'
+import { Search, FileText, Sparkles, Orbit, Server, Sun, Moon, Cpu } from 'lucide-react'
 import type { ConstellationNode, DocumentRecord } from '@core/types'
 import type { ActiveTab } from '../types'
 
@@ -72,9 +72,12 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-[560px] overflow-hidden rounded-xl border border-[var(--wp-border-strong)] bg-[var(--wp-elevated)] shadow-2xl"
+        role="dialog"
+        aria-modal="true"
+        aria-label="全局命令与检索面板"
+        className="wp-tactile-card w-full max-w-[576px] overflow-hidden rounded-2xl border-[var(--wp-border-strong)] shadow-2xl"
       >
-        <div className="flex items-center gap-3 border-b border-[var(--wp-border)] px-4 py-3">
+        <div className="flex items-center gap-3 border-b border-[var(--wp-border)] bg-[var(--wp-sub)] px-4 py-3">
           <Search className="h-4 w-4 text-[var(--wp-accent)]" />
           <input
             ref={inputRef}
@@ -91,9 +94,9 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
             placeholder="搜索文档、定位星图实体，或回车直接发起 RAG 检索..."
             className="w-full bg-transparent text-[13.5px] text-[var(--wp-text-strong)] placeholder-[var(--wp-text-faint)] outline-none"
           />
-          <span className="rounded border border-[var(--wp-border)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--wp-text-muted)]">
+          <kbd className="rounded border border-[var(--wp-border-strong)] bg-[var(--wp-elevated)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--wp-text-muted)] shadow-2xs">
             ESC
-          </span>
+          </kbd>
         </div>
 
         <div className="max-h-[380px] overflow-y-auto p-2 text-[12.5px]">
@@ -113,13 +116,13 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           <div className="px-2 py-1 text-[10.5px] font-medium text-[var(--wp-text-muted)]">
             快捷视图与操作
           </div>
-          <div className="mb-2 grid grid-cols-4 gap-1">
+          <div className="mb-2 grid grid-cols-5 gap-1.5">
             <button
               onClick={() => {
                 onSwitchTab('constellation')
                 onClose()
               }}
-              className="flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-[var(--wp-text-secondary)] hover:bg-[var(--wp-hover)]"
+              className="flex items-center gap-1.5 rounded-lg border border-transparent px-2.5 py-1.5 text-[var(--wp-text-secondary)] transition hover:border-[var(--wp-border)] hover:bg-[var(--wp-sub)]"
             >
               <Orbit className="h-3.5 w-3.5 text-[var(--wp-emerald)]" />
               知识星图
@@ -129,7 +132,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                 onSwitchTab('rag')
                 onClose()
               }}
-              className="flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-[var(--wp-text-secondary)] hover:bg-[var(--wp-hover)]"
+              className="flex items-center gap-1.5 rounded-lg border border-transparent px-2.5 py-1.5 text-[var(--wp-text-secondary)] transition hover:border-[var(--wp-border)] hover:bg-[var(--wp-sub)]"
             >
               <Sparkles className="h-3.5 w-3.5 text-[var(--wp-accent)]" />
               RAG 检索
@@ -139,9 +142,9 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                 onSwitchTab('models')
                 onClose()
               }}
-              className="flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-[var(--wp-text-secondary)] hover:bg-[var(--wp-hover)]"
+              className="flex items-center gap-1.5 rounded-lg border border-transparent px-2.5 py-1.5 text-[var(--wp-text-secondary)] transition hover:border-[var(--wp-border)] hover:bg-[var(--wp-sub)]"
             >
-              <Sparkles className="h-3.5 w-3.5 text-amber-400" />
+              <Cpu className="h-3.5 w-3.5 text-amber-400" />
               本地模型
             </button>
             <button
@@ -149,7 +152,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                 onSwitchTab('mcp')
                 onClose()
               }}
-              className="flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-[var(--wp-text-secondary)] hover:bg-[var(--wp-hover)]"
+              className="flex items-center gap-1.5 rounded-lg border border-transparent px-2.5 py-1.5 text-[var(--wp-text-secondary)] transition hover:border-[var(--wp-border)] hover:bg-[var(--wp-sub)]"
             >
               <Server className="h-3.5 w-3.5 text-sky-500" />
               MCP 服务
@@ -159,7 +162,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                 onToggleTheme()
                 onClose()
               }}
-              className="flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-[var(--wp-text-secondary)] hover:bg-[var(--wp-hover)]"
+              className="flex items-center gap-1.5 rounded-lg border border-transparent px-2.5 py-1.5 text-[var(--wp-text-secondary)] transition hover:border-[var(--wp-border)] hover:bg-[var(--wp-sub)]"
             >
               {resolvedTheme === 'dark' ? (
                 <Sun className="h-3.5 w-3.5 text-amber-400" />

@@ -374,20 +374,23 @@ export default function App() {
             </form>
           )}
 
-          <div className="flex-1 space-y-0.5 overflow-y-auto">
+          <div className="flex-1 space-y-1 overflow-y-auto pr-0.5">
             <button
               onClick={() => {
                 setSelectedCollectionId(null)
                 setActiveTab('documents')
               }}
-              className={`flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-[12px] transition ${
+              className={`relative flex w-full items-center justify-between overflow-hidden rounded-md border px-2.5 py-1.5 text-[12px] transition ${
                 selectedCollectionId === null && activeTab === 'documents'
-                  ? 'bg-[var(--wp-active)] text-[var(--wp-text-strong)]'
-                  : 'text-[var(--wp-text-muted)] hover:bg-[var(--wp-hover)] hover:text-[var(--wp-text)]'
+                  ? 'border-[var(--wp-border-strong)] bg-[var(--wp-elevated)] font-medium text-[var(--wp-text-strong)] shadow-2xs'
+                  : 'border-transparent text-[var(--wp-text-muted)] hover:bg-[var(--wp-hover)] hover:text-[var(--wp-text)]'
               }`}
             >
-              <span className="truncate">全部文档</span>
-              <span className="font-mono text-[10.5px] text-[var(--wp-text-faint)] tabular-nums">
+              <span className="flex items-center gap-2 truncate">
+                <span className="h-3.5 w-[3px] shrink-0 rounded-full bg-[var(--wp-accent)]" />
+                <span className="truncate">全部卷宗</span>
+              </span>
+              <span className="rounded bg-[var(--wp-hover)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--wp-text-faint)] tabular-nums">
                 {snapshot.documents.length}
               </span>
             </button>
@@ -404,22 +407,26 @@ export default function App() {
                     setSelectedCollectionId(col.id)
                     setActiveTab('documents')
                   }}
-                  className={`flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-[12px] transition ${
+                  className={`relative flex w-full items-center justify-between overflow-hidden rounded-md border px-2.5 py-1.5 text-[12px] transition ${
                     active
-                      ? 'bg-[var(--wp-active)] text-[var(--wp-text-strong)]'
-                      : 'text-[var(--wp-text-muted)] hover:bg-[var(--wp-hover)] hover:text-[var(--wp-text)]'
+                      ? 'border-[var(--wp-border-strong)] bg-[var(--wp-elevated)] font-medium text-[var(--wp-text-strong)] shadow-2xs'
+                      : 'border-transparent text-[var(--wp-text-muted)] hover:bg-[var(--wp-hover)] hover:text-[var(--wp-text)]'
                   }`}
                 >
                   <span className="flex min-w-0 items-center gap-2">
+                    <span
+                      className="h-3.5 w-[3px] shrink-0 rounded-full"
+                      style={{ backgroundColor: col.color }}
+                    />
                     <Folder
-                      className="h-3.5 w-3.5 shrink-0"
+                      className="h-3 w-3 shrink-0 opacity-80"
                       style={{ color: col.color }}
                     />
                     <span className="truncate">{col.name}</span>
                   </span>
-                  <span className="flex shrink-0 items-center gap-1 font-mono text-[10.5px] text-[var(--wp-text-faint)] tabular-nums">
+                  <span className="flex shrink-0 items-center gap-1 font-mono text-[10px] text-[var(--wp-text-faint)] tabular-nums">
                     {!col.mcpExposed && <Lock className="h-2.5 w-2.5" />}
-                    {count}
+                    <span className="rounded bg-[var(--wp-hover)] px-1.5 py-0.5">{count}</span>
                   </span>
                 </button>
               )

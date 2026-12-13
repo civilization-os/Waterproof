@@ -40,6 +40,11 @@ export const RagView: React.FC<RagViewProps> = ({
   const [enableDisambiguation, setEnableDisambiguation] = useState(true)
   const [enableGraphExpansion, setEnableGraphExpansion] = useState(true)
   const [enableRerank, setEnableRerank] = useState(true)
+  const [showMixer, setShowMixer] = useState(false)
+  const [bm25Weight, setBm25Weight] = useState(1.0)
+  const [vectorWeight, setVectorWeight] = useState(1.0)
+  const [graphWeight, setGraphWeight] = useState(0.7)
+  const [rerankWeight, setRerankWeight] = useState(0.88)
   const [response, setResponse] = useState<RagSearchResponse | null>(null)
   const [activeChunkId, setActiveChunkId] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
@@ -61,7 +66,13 @@ export const RagView: React.FC<RagViewProps> = ({
         tokenBudget: 4000,
         enableDisambiguation,
         enableGraphExpansion,
-        enableRerank
+        enableRerank,
+        profile: {
+          bm25Weight,
+          vectorWeight,
+          graphWeight,
+          rerankWeight
+        }
       })
       setResponse(res)
       setActiveChunkId(res.results[0]?.chunk.id ?? null)
@@ -80,6 +91,20 @@ export const RagView: React.FC<RagViewProps> = ({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialQuery, initialFocusNode?.id, enableDisambiguation, enableGraphExpansion, enableRerank])
+
+  const isFirstMixerMount = React.useRef(true)
+
+  useEffect(() => {
+    if (isFirstMixerMount.current) {
+      isFirstMixerMount.current = false
+      return
+    }
+    const timer = setTimeout(() => {
+      executeSearch(query, selectedEntityId)
+    }, 180)
+    return () => clearTimeout(timer)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bm25Weight, vectorWeight, graphWeight, rerankWeight])
 
   const activeItem: RagResultItem | null = useMemo(() => {
     if (!response || response.results.length === 0) return null
@@ -161,10 +186,20 @@ export const RagView: React.FC<RagViewProps> = ({
             ))}
           </div>
 
-          <div className="flex items-center gap-3 text-[var(--wp-text-secondary)]">
-            <span className="flex items-center gap-1 text-[var(--wp-text-faint)]">
+          <div className="flex flex-wrap items-center gap-3 text-[var(--wp-text-secondary)]">
+            <button
+              type="button"
+              onClick={() => setShowMixer((v) => !v)}
+              aria-expanded={showMixer}
+              className={`flex items-center gap-1.5 rounded-md border px-2 py-0.5 font-mono text-[11px] transition ${
+                showMixer
+                  ? 'border-[var(--wp-accent)] bg-[var(--wp-accent-soft)] text-[var(--wp-accent-text)]'
+                  : 'border-[var(--wp-border)] bg-[var(--wp-sub)] text-[var(--wp-text-secondary)] hover:border-[var(--wp-border-strong)]'
+              }`}
+            >
               <SlidersHorizontal className="h-3 w-3" />
-            </span>
+              <span>混合推子台</span>
+            </button>
             <label className="flex cursor-pointer items-center gap-1.5 hover:text-[var(--wp-text-strong)]">
               <input
                 type="checkbox"
@@ -194,6 +229,109 @@ export const RagView: React.FC<RagViewProps> = ({
             </label>
           </div>
         </div>
+
+        {/* 轻拟物三轨混合调音台推子（可折叠，实时调控检索参数） */}
+        {showMixer && (
+          <div className="wp-tactile-well mt-3 rounded-xl border border-[var(--wp-border)] px-4 py-3">
+            <div className="mb-2.5 flex items-center justify-between font-mono text-[10.5px] text-[var(--wp-text-muted)]">
+              <span>HYBRID SIGNAL MIXER · 实时权重调节</span>
+              <button
+                type="button"
+                onClick={() => {
+                  setBm25Weight(1.0)
+                  setVectorWeight(1.0)
+                  setGraphWeight(0.7)
+                  setRerankWeight(0.88)
+                }}
+                className="rounded border border-[var(--wp-border)] bg-[var(--wp-elevated)] px-2 py-0.5 text-[10.5px] text-[var(--wp-text-secondary)] transition hover:border-[var(--wp-accent)] hover:text-[var(--wp-text-strong)]"
+              >
+                复位默认推子
+              </button>
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              {[
+                {
+                  id: 'fader-bm25',
+                  ch: 'CH 01',
+                  label: 'BM25 词法权重',
+                  val: bm25Weight,
+                  min: 0,
+                  max: 2,
+                  step: 0.1,
+                  onChange: setBm25Weight
+                },
+                {
+                  id: 'fader-vec',
+                  ch: 'CH 02',
+                  label: 'Vector 语义权重',
+                  val: vectorWeight,
+                  min: 0,
+                  max: 2,
+                  step: 0.1,
+                  onChange: setVectorWeight
+                },
+                {
+                  id: 'fader-graph',
+                  ch: 'CH 03',
+                  label: '星图邻接权重',
+                  val: graphWeight,
+                  min: 0,
+                  max: 2,
+                  step: 0.1,
+                  onChange: setGraphWeight
+                },
+                {
+                  id: 'fader-rerank',
+                  ch: 'CH 04',
+                  label: 'Rerank 融合增益',
+                  val: rerankWeight,
+                  min: 0,
+                  max: 1,
+                  step: 0.05,
+                  onChange: setRerankWeight
+                }
+              ].map((fader) => (
+                <div
+                  key={fader.id}
+                  className="wp-tactile-card rounded-lg px-3 py-2"
+                >
+                  <div className="mb-1 flex items-center justify-between text-[11px]">
+                    <label
+                      htmlFor={fader.id}
+                      className="font-medium text-[var(--wp-text-secondary)]"
+                    >
+                      <span className="mr-1.5 font-mono text-[10px] text-[var(--wp-text-faint)]">
+                        {fader.ch}
+                      </span>
+                      {fader.label}
+                    </label>
+                    <span className="font-mono text-[11px] font-semibold text-[var(--wp-accent-text)] tabular-nums">
+                      {fader.val.toFixed(2)}
+                    </span>
+                  </div>
+                  <input
+                    id={fader.id}
+                    type="range"
+                    min={fader.min}
+                    max={fader.max}
+                    step={fader.step}
+                    value={fader.val}
+                    aria-valuetext={fader.val.toFixed(2)}
+                    onChange={(e) => fader.onChange(Number(e.target.value))}
+                    className="wp-fader-range"
+                    style={
+                      {
+                        '--attr-min': fader.min,
+                        '--attr-max': fader.max,
+                        '--control-value': fader.val
+                      } as React.CSSProperties
+                    }
+                  />
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
         {/* 消歧状态条 + 多路召回漏斗 */}
         {response && (
@@ -356,8 +494,8 @@ export const RagView: React.FC<RagViewProps> = ({
                 </div>
               </div>
 
-              <div className="flex-1 overflow-y-auto px-8 py-6">
-                <div className="mx-auto max-w-3xl">
+              <div className="wp-tactile-well flex-1 overflow-y-auto px-6 py-6 md:px-8">
+                <div className="wp-paper-sheet mx-auto max-w-3xl rounded-xl px-7 py-6">
                   <div className="mb-2 flex items-center gap-2 font-mono text-[11.5px] text-[var(--wp-text-muted)]">
                     <span>{activeItem.chunk.docPath}</span>
                     <span>·</span>

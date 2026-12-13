@@ -49,9 +49,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   }
 
   return (
-    <div className="h-full overflow-y-auto bg-[var(--wp-canvas)] px-10 py-8">
-      <div className="mx-auto max-w-2xl space-y-8">
-        <div className="border-b border-[var(--wp-border)] pb-4">
+    <div className="wp-tactile-well h-full overflow-y-auto px-8 py-8">
+      <div className="mx-auto max-w-2xl space-y-5">
+        <div className="wp-tactile-card rounded-xl px-6 py-5">
           <h1 className="text-[16px] font-semibold text-[var(--wp-text-strong)]">
             外观与引擎设置
           </h1>
@@ -61,11 +61,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
 
         {/* 外观主题选择 */}
-        <div className="space-y-3 border-b border-[var(--wp-border)] pb-6">
+        <div className="wp-tactile-card space-y-3 rounded-xl px-6 py-5">
           <div className="text-[13px] font-medium text-[var(--wp-text-strong)]">
             界面主题外观
           </div>
-          <div className="grid grid-cols-3 gap-2.5">
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
             {(
               [
                 {
@@ -77,7 +77,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 {
                   key: 'light',
                   label: '浅色纸感 (Craft / Arc)',
-                  desc: '暖石侧栏 + 纯白画布',
+                  desc: '暖石侧栏 + 宣纸画布',
                   icon: <Sun className="h-4 w-4" />
                 },
                 {
@@ -96,15 +96,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   onClick={() => onChangeTheme(opt.key)}
                   className={`flex flex-col items-start gap-1 rounded-lg border p-3 text-left transition ${
                     active
-                      ? 'border-[var(--wp-accent)] bg-[var(--wp-accent-soft)] text-[var(--wp-text-strong)]'
+                      ? 'border-[var(--wp-accent)] bg-[var(--wp-accent-soft)] text-[var(--wp-text-strong)] ring-1 ring-[var(--wp-accent)]/30'
                       : 'border-[var(--wp-border)] bg-[var(--wp-sub)] text-[var(--wp-text-secondary)] hover:border-[var(--wp-border-strong)]'
                   }`}
                 >
-                  <div className="flex items-center gap-2 text-[12.5px] font-medium">
-                    <span className={active ? 'text-[var(--wp-accent)]' : ''}>
-                      {opt.icon}
+                  <div className="flex w-full items-center justify-between text-[12.5px] font-medium">
+                    <span className="flex items-center gap-2">
+                      <span className={active ? 'text-[var(--wp-accent)]' : ''}>
+                        {opt.icon}
+                      </span>
+                      <span>{opt.label}</span>
                     </span>
-                    <span>{opt.label}</span>
+                    <span
+                      className={`h-2 w-2 rounded-full ${
+                        active ? 'wp-led-online' : 'bg-[var(--wp-border-strong)]'
+                      }`}
+                    />
                   </div>
                   <div className="text-[11px] text-[var(--wp-text-muted)]">{opt.desc}</div>
                 </button>
@@ -114,18 +121,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
 
         {/* 存储概览 */}
-        <div className="space-y-2 border-b border-[var(--wp-border)] pb-6 text-[12.5px]">
-          <div className="text-[11.5px] font-medium text-[var(--wp-text-muted)]">
-            本地索引目录
+        <div className="wp-tactile-card space-y-2 rounded-xl px-6 py-5 text-[12.5px]">
+          <div className="font-mono text-[11px] uppercase tracking-wider text-[var(--wp-text-muted)]">
+            LOCAL INDEX STORAGE
           </div>
-          <div className="font-mono text-[12px] text-[var(--wp-text)]">{dataDir}</div>
+          <div className="rounded-md border border-[var(--wp-border)] bg-[var(--wp-sub)] px-3 py-2 font-mono text-[12px] text-[var(--wp-text)]">
+            {dataDir}
+          </div>
           <div className="text-[var(--wp-text-muted)] tabular-nums">
             已索引 {totalDocs} 篇文档 · 共 {totalChunks} 个结构化切片
           </div>
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-6">
-          <div className="space-y-3 border-b border-[var(--wp-border)] pb-6">
+        <form onSubmit={handleSubmit} className="space-y-5">
+          <div className="wp-tactile-card space-y-3 rounded-xl px-6 py-5">
             <div className="text-[13px] font-medium text-[var(--wp-text-strong)]">
               MCP HTTP 监听端口
             </div>
@@ -145,7 +154,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
           </div>
 
-          <div className="space-y-4 border-b border-[var(--wp-border)] pb-6">
+          <div className="wp-tactile-card space-y-4 rounded-xl px-6 py-5">
             <div>
               <div className="text-[13px] font-medium text-[var(--wp-text-strong)]">
                 可选：外部 Rerank / Embedding 模型
@@ -155,7 +164,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div>
                 <label className="mb-1 block text-[11.5px] text-[var(--wp-text-muted)]">
                   Rerank API URL
@@ -207,7 +216,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="wp-tactile-card flex flex-wrap items-center justify-between gap-3 rounded-xl px-6 py-4">
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"

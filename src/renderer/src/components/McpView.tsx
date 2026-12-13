@@ -90,63 +90,74 @@ export const McpView: React.FC<McpViewProps> = ({
 
   return (
     <div className="flex h-full min-h-0 bg-[var(--wp-canvas)]">
-      {/* 次级主列表栏 */}
-      <div className="flex w-[265px] shrink-0 flex-col border-r border-[var(--wp-border)] bg-[var(--wp-sub)]">
-        <div className="flex items-center justify-between border-b border-[var(--wp-border)] px-4 py-3">
-          <div className="flex items-center gap-2">
+      {/* 左侧机架式接线台与安全拨片面板 */}
+      <div className="wp-tactile-well flex w-[285px] shrink-0 flex-col border-r border-[var(--wp-border)]">
+        {/* 主电源开关 */}
+        <div className="flex items-center justify-between border-b border-[var(--wp-border)] bg-[var(--wp-elevated)] px-4 py-3">
+          <div className="flex items-center gap-2.5">
             <span
-              className="h-2 w-2 rounded-full"
-              style={{
-                backgroundColor: status.running
-                  ? 'var(--wp-emerald)'
-                  : 'var(--wp-text-faint)'
-              }}
+              className={`h-2.5 w-2.5 rounded-full transition ${
+                status.running ? 'wp-led-online' : 'bg-[var(--wp-text-faint)]'
+              }`}
             />
-            <span className="text-[12.5px] font-medium text-[var(--wp-text-strong)]">
-              {status.running ? 'MCP 服务运行中' : 'MCP 服务已暂停'}
-            </span>
+            <div>
+              <div className="text-[12.5px] font-medium text-[var(--wp-text-strong)]">
+                {status.running ? 'MCP 总线已接通' : 'MCP 总线已断开'}
+              </div>
+              <div className="font-mono text-[10px] text-[var(--wp-text-faint)] tabular-nums">
+                PORT :{status.port} · PATCHBAY
+              </div>
+            </div>
           </div>
           <button
+            type="button"
+            role="switch"
+            aria-checked={status.running}
+            aria-label={status.running ? '关闭 MCP 服务' : '开启 MCP 服务'}
             onClick={() => onToggleServer(!status.running)}
-            className="relative h-5 w-9 rounded-full transition"
+            className="relative inline-flex h-5 w-10 shrink-0 cursor-pointer items-center rounded-full border border-[var(--wp-border-strong)] transition"
             style={{
               backgroundColor: status.running
                 ? 'var(--wp-emerald)'
-                : 'var(--wp-border-strong)'
+                : 'var(--wp-input)',
+              boxShadow: 'var(--wp-shadow-recessed)'
             }}
           >
             <span
-              className={`absolute top-0.5 h-4 w-4 rounded-full bg-white shadow-xs transition ${
-                status.running ? 'left-[18px]' : 'left-0.5'
+              className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow transition ${
+                status.running ? 'translate-x-[21px]' : 'translate-x-0.5'
               }`}
             />
           </button>
         </div>
 
-        {/* 暴露的 MCP 工具列表 */}
-        <div className="border-b border-[var(--wp-border)] px-4 py-3">
-          <div className="mb-2 text-[11px] font-medium text-[var(--wp-text-muted)]">
-            暴露的 MCP Tools ({config.tools.filter((t) => t.enabled).length}/
-            {config.tools.length})
+        {/* 暴露的 MCP 工具通道拨片列表 */}
+        <div className="max-h-[48%] overflow-y-auto border-b border-[var(--wp-border)] px-4 py-3">
+          <div className="mb-2 flex items-center justify-between text-[11px] font-medium text-[var(--wp-text-muted)]">
+            <span>TOOL CHANNELS</span>
+            <span className="font-mono tabular-nums">
+              {config.tools.filter((t) => t.enabled).length}/{config.tools.length} ON
+            </span>
           </div>
-          <div className="space-y-1.5">
+          <div className="space-y-1">
             {config.tools.map((tool) => (
               <div
                 key={tool.name}
                 title={tool.description}
-                className="flex items-center justify-between py-1"
+                className="flex items-center justify-between rounded-md border border-transparent px-1.5 py-1 transition hover:border-[var(--wp-border)] hover:bg-[var(--wp-elevated)]"
               >
                 <div className="flex min-w-0 items-center gap-2">
                   <span
-                    className="h-1.5 w-1.5 shrink-0 rounded-full"
-                    style={{
-                      backgroundColor: tool.enabled
-                        ? 'var(--wp-emerald)'
-                        : 'var(--wp-text-faint)'
-                    }}
+                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                      tool.enabled
+                        ? tool.permission === 'write'
+                          ? 'bg-amber-400 shadow-[0_0_6px_rgba(251,191,36,0.65)]'
+                          : 'wp-led-online'
+                        : 'bg-[var(--wp-text-faint)]'
+                    }`}
                   />
                   <span
-                    className={`truncate font-mono text-[12px] ${
+                    className={`truncate font-mono text-[11.5px] ${
                       tool.enabled
                         ? 'text-[var(--wp-text-strong)]'
                         : 'text-[var(--wp-text-faint)]'
@@ -155,23 +166,28 @@ export const McpView: React.FC<McpViewProps> = ({
                     {tool.name}
                   </span>
                   {tool.permission === 'write' && (
-                    <span className="rounded bg-amber-500/15 px-1 text-[9.5px] text-amber-500">
-                      Write
+                    <span className="shrink-0 rounded border border-amber-500/30 bg-amber-500/10 px-1 font-mono text-[9px] uppercase text-amber-500">
+                      WR
                     </span>
                   )}
                 </div>
                 <button
+                  type="button"
+                  role="switch"
+                  aria-checked={tool.enabled}
+                  aria-label={`切换 MCP 工具 ${tool.name}`}
                   onClick={() => onToggleTool(tool.name, !tool.enabled)}
-                  className="relative h-4 w-7 shrink-0 rounded-full transition"
+                  className="relative inline-flex h-4 w-8 shrink-0 cursor-pointer items-center rounded-full border border-[var(--wp-border-strong)] transition"
                   style={{
                     backgroundColor: tool.enabled
                       ? 'var(--wp-accent)'
-                      : 'var(--wp-border-strong)'
+                      : 'var(--wp-input)',
+                    boxShadow: 'var(--wp-shadow-recessed)'
                   }}
                 >
                   <span
-                    className={`absolute top-0.5 h-3 w-3 rounded-full bg-white shadow-xs transition ${
-                      tool.enabled ? 'left-[14px]' : 'left-0.5'
+                    className={`inline-block h-2.5 w-2.5 rounded-full bg-white shadow transition ${
+                      tool.enabled ? 'translate-x-[17px]' : 'translate-x-0.5'
                     }`}
                   />
                 </button>
@@ -180,16 +196,16 @@ export const McpView: React.FC<McpViewProps> = ({
           </div>
         </div>
 
-        {/* 知识集隐私暴露边界 */}
+        {/* 知识集隐私暴露边界与物理连接插孔 */}
         <div className="flex-1 overflow-y-auto px-4 py-3">
           <div className="mb-2 text-[11px] font-medium text-[var(--wp-text-muted)]">
-            MCP 知识集可见性
+            COLLECTION ACCESS GATES
           </div>
           <div className="space-y-1.5">
             {collections.map((col) => (
               <label
                 key={col.id}
-                className="flex cursor-pointer items-center justify-between rounded px-1 py-1 text-[12px] text-[var(--wp-text-secondary)] hover:bg-[var(--wp-hover)]"
+                className="flex cursor-pointer items-center justify-between rounded-md border border-[var(--wp-border-soft)] bg-[var(--wp-elevated)] px-2.5 py-1.5 text-[12px] text-[var(--wp-text-secondary)] shadow-2xs transition hover:border-[var(--wp-border-strong)]"
               >
                 <span className="flex min-w-0 items-center gap-2">
                   {col.mcpExposed ? (
@@ -209,23 +225,29 @@ export const McpView: React.FC<McpViewProps> = ({
             ))}
           </div>
 
-          <div className="mt-5 border-t border-[var(--wp-border)] pt-3">
-            <div className="mb-1.5 text-[11px] font-medium text-[var(--wp-text-muted)]">
-              活跃 HTTP 会话 ({status.activeSessions})
+          <div className="mt-4 border-t border-[var(--wp-border)] pt-3">
+            <div className="mb-2 flex items-center justify-between text-[11px] font-medium text-[var(--wp-text-muted)]">
+              <span>ACTIVE PATCH JACKS</span>
+              <span className="font-mono tabular-nums">{status.activeSessions}</span>
             </div>
             {status.connectedClients.length > 0 ? (
-              status.connectedClients.map((c, idx) => (
-                <div
-                  key={`${c}-${idx}`}
-                  className="flex items-center gap-2 py-0.5 text-[12px] text-[var(--wp-text)]"
-                >
-                  <span className="h-1.5 w-1.5 rounded-full bg-[var(--wp-emerald)]" />
-                  {c}
-                </div>
-              ))
+              <div className="space-y-1.5">
+                {status.connectedClients.map((c, idx) => (
+                  <div
+                    key={`${c}-${idx}`}
+                    className="flex items-center justify-between rounded-md border border-[var(--wp-emerald)]/30 bg-[var(--wp-emerald-soft)] px-2.5 py-1.5 font-mono text-[11px] text-[var(--wp-emerald-text)]"
+                  >
+                    <span className="flex items-center gap-2 truncate">
+                      <span className="wp-led-online h-2 w-2 shrink-0 rounded-full" />
+                      <span className="truncate">{c}</span>
+                    </span>
+                    <span className="text-[9.5px] opacity-80">LINKED</span>
+                  </div>
+                ))}
+              </div>
             ) : (
-              <div className="text-[11.5px] text-[var(--wp-text-faint)]">
-                等待外部客户端接入
+              <div className="rounded-md border border-dashed border-[var(--wp-border-strong)] px-3 py-2 text-center font-mono text-[11px] text-[var(--wp-text-faint)]">
+                空接口 · 等待外部 AI 客户端接入
               </div>
             )}
           </div>
@@ -323,12 +345,12 @@ export const McpView: React.FC<McpViewProps> = ({
             <table className="w-full border-collapse text-left font-mono text-[12px] tabular-nums">
               <thead>
                 <tr className="border-b border-[var(--wp-border)] text-[11px] text-[var(--wp-text-muted)]">
-                  <th className="py-1.5 font-normal">时间</th>
-                  <th className="py-1.5 font-normal">客户端</th>
-                  <th className="py-1.5 font-normal">Tool</th>
-                  <th className="py-1.5 font-normal">参数摘要</th>
-                  <th className="py-1.5 font-normal text-right">耗时</th>
-                  <th className="py-1.5 font-normal text-right">结果</th>
+                  <th scope="col" className="py-1.5 font-normal">时间</th>
+                  <th scope="col" className="py-1.5 font-normal">客户端</th>
+                  <th scope="col" className="py-1.5 font-normal">Tool</th>
+                  <th scope="col" className="py-1.5 font-normal">参数摘要</th>
+                  <th scope="col" className="py-1.5 font-normal text-right">耗时</th>
+                  <th scope="col" className="py-1.5 font-normal text-right">结果</th>
                 </tr>
               </thead>
               <tbody>
@@ -376,33 +398,41 @@ export const McpView: React.FC<McpViewProps> = ({
           </div>
         </div>
 
-        {/* 下半部分：Payload 检查器 */}
-        <div className="flex h-[245px] shrink-0 flex-col bg-[var(--wp-code-bg)]">
-          <div className="border-b border-[var(--wp-border)] px-5 py-2 text-[11.5px] font-medium text-[var(--wp-text-secondary)]">
-            Payload 检查器
+        {/* 下半部分：协议示波 / Payload 检查器 */}
+        <div className="wp-oled-panel m-3 flex h-[238px] shrink-0 flex-col rounded-xl">
+          <div className="flex items-center justify-between border-b border-white/10 px-4 py-2 font-mono text-[11px] text-slate-300">
+            <span className="flex items-center gap-2">
+              <span className="h-1.5 w-1.5 rounded-full bg-indigo-400" />
+              <span>SIGNAL INSPECTOR · JSON-RPC PAYLOAD</span>
+            </span>
+            {selectedLog && (
+              <span className="text-[10.5px] text-slate-400">
+                {selectedLog.toolName ?? selectedLog.method} · {selectedLog.latencyMs}ms
+              </span>
+            )}
           </div>
           {selectedLog ? (
-            <div className="grid min-h-0 flex-1 grid-cols-2 divide-x divide-[var(--wp-border)]">
-              <div className="flex min-h-0 flex-col p-4">
-                <div className="mb-1.5 text-[11px] text-[var(--wp-text-muted)]">
+            <div className="grid min-h-0 flex-1 grid-cols-2 divide-x divide-white/10">
+              <div className="flex min-h-0 flex-col p-3.5">
+                <div className="mb-1.5 font-mono text-[10.5px] uppercase tracking-wider text-slate-400">
                   Request Params
                 </div>
-                <pre className="flex-1 overflow-auto font-mono text-[11.5px] leading-relaxed text-[var(--wp-text)]">
+                <pre className="flex-1 overflow-auto font-mono text-[11.5px] leading-relaxed text-slate-200">
                   {JSON.stringify(selectedLog.requestPayload, null, 2)}
                 </pre>
               </div>
-              <div className="flex min-h-0 flex-col p-4">
-                <div className="mb-1.5 text-[11px] text-[var(--wp-text-muted)]">
+              <div className="flex min-h-0 flex-col p-3.5">
+                <div className="mb-1.5 font-mono text-[10.5px] uppercase tracking-wider text-slate-400">
                   MCP Response
                 </div>
-                <pre className="flex-1 overflow-auto font-mono text-[11.5px] leading-relaxed text-[var(--wp-emerald-text)]">
+                <pre className="flex-1 overflow-auto font-mono text-[11.5px] leading-relaxed text-emerald-300">
                   {JSON.stringify(selectedLog.responsePayload, null, 2)}
                 </pre>
               </div>
             </div>
           ) : (
-            <div className="flex flex-1 items-center justify-center text-[12px] text-[var(--wp-text-muted)]">
-              暂无调用记录，点击右上角“触发自检调用”或从外部 AI 客户端发起请求
+            <div className="flex flex-1 items-center justify-center font-mono text-[12px] text-slate-400">
+              等待信号流入 · 点击右上角“触发自检调用”或从外部 AI 客户端发起请求
             </div>
           )}
         </div>

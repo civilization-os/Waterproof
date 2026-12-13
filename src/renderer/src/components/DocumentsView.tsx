@@ -10,7 +10,9 @@ import {
   BookOpen,
   Layers,
   Code2,
-  ListTree
+  ListTree,
+  Pencil,
+  Save
 } from 'lucide-react'
 import type { ChunkRecord, Collection, DocumentRecord } from '@core/types'
 import { MarkdownRenderer } from './MarkdownRenderer'
@@ -33,7 +35,7 @@ interface DocumentsViewProps {
   onJumpToRag: (query: string) => void
 }
 
-type ReaderMode = 'read' | 'chunks' | 'source'
+type ReaderMode = 'read' | 'edit' | 'chunks' | 'source'
 
 export const DocumentsView: React.FC<DocumentsViewProps> = ({
   collections,
@@ -55,6 +57,9 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
   const [creatingNote, setCreatingNote] = useState(false)
   const [noteTitle, setNoteTitle] = useState('')
   const [noteContent, setNoteContent] = useState('')
+  const [editDraft, setEditDraft] = useState('')
+  const [savingEdit, setSavingEdit] = useState(false)
+  const [editNotice, setEditNotice] = useState<string | null>(null)
 
   const filteredDocs = useMemo(() => {
     const q = filterText.trim().toLowerCase()
@@ -107,8 +112,10 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
     let cancelled = false
     if (!activeDoc) {
       setChunks([])
+      setEditDraft('')
       return
     }
+    setEditDraft(activeDoc.content)
     window.waterproof.kb.getDocChunks(activeDoc.id).then((list) => {
       if (!cancelled) {
         const sorted = [...list].sort((a, b) => a.chunkIndex - b.chunkIndex)
@@ -119,7 +126,25 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
     return () => {
       cancelled = true
     }
-  }, [activeDoc?.id])
+  }, [activeDoc?.id, activeDoc?.updatedAt])
+
+  const handleSaveExistingDoc = async () => {
+    if (!activeDoc || !editDraft.trim()) return
+    setSavingEdit(true)
+    try {
+      await onUpsertDoc({
+        collectionId: activeDoc.collectionId,
+        title: activeDoc.title,
+        path: activeDoc.path,
+        content: editDraft
+      })
+      setReaderMode('read')
+      setEditNotice('已保存并完成重新切片与向量对齐 ✓')
+      setTimeout(() => setEditNotice(null), 2600)
+    } finally {
+      setSavingEdit(false)
+    }
+  }
 
   const handleSaveNewNote = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -140,21 +165,21 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
 
   return (
     <div className="flex h-full min-h-0 bg-[var(--wp-canvas)]">
-      {/* 左侧文档列表栏 */}
-      <div className="flex w-[275px] shrink-0 flex-col border-r border-[var(--wp-border)]">
-        <div className="flex items-center gap-2 border-b border-[var(--wp-border)] px-3 py-2.5">
+      {/* 左侧书架索引抽屉 */}
+      <div className="wp-tactile-well flex w-[280px] shrink-0 flex-col border-r border-[var(--wp-border)]">
+        <div className="flex items-center gap-2 border-b border-[var(--wp-border)] bg-[var(--wp-elevated)] px-3 py-2.5">
           <Search className="h-3.5 w-3.5 text-[var(--wp-text-muted)]" />
           <input
             type="text"
             value={filterText}
             onChange={(e) => setFilterText(e.target.value)}
-            placeholder="筛选文档或实体..."
+            placeholder="筛选卷宗、路径或实体..."
             className="w-full bg-transparent text-[12.5px] text-[var(--wp-text-strong)] placeholder-[var(--wp-text-faint)] outline-none"
           />
         </div>
 
-        <div className="flex items-center justify-between border-b border-[var(--wp-border-soft)] px-3 py-1.5 text-[11px] text-[var(--wp-text-muted)]">
-          <span className="tabular-nums">{filteredDocs.length} 篇文档</span>
+        <div className="flex items-center justify-between border-b border-[var(--wp-border-soft)] bg-[var(--wp-sub)] px-3 py-1.5 text-[11px] text-[var(--wp-text-muted)]">
+          <span className="font-mono tabular-nums">{filteredDocs.length} 卷文档</span>
           <div className="flex items-center gap-1">
             <button
               onClick={() => onImportFiles(targetImportCollectionId)}
@@ -181,7 +206,7 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
           </div>
         </div>
 
-        <div className="flex-1 overflow-y-auto py-1">
+        <div className="flex-1 space-y-1.5 overflow-y-auto p-2.5">
           {filteredDocs.map((doc) => {
             const isActive = activeDoc?.id === doc.id
             const col = collections.find((c) => c.id === doc.collectionId)
@@ -189,11 +214,17 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
               <button
                 key={doc.id}
                 onClick={() => onSelectDoc(doc.id)}
-                className={`group flex w-full flex-col gap-1 border-b border-[var(--wp-border-soft)] px-3.5 py-2.5 text-left transition ${
-                  isActive ? 'bg-[var(--wp-active)]' : 'hover:bg-[var(--wp-hover)]'
+                className={`group relative flex w-full flex-col gap-1 overflow-hidden rounded-lg border px-3 py-2.5 text-left transition ${
+                  isActive
+                    ? 'wp-tactile-card border-[var(--wp-accent)]/60 ring-1 ring-[var(--wp-accent)]/25'
+                    : 'border-transparent bg-[var(--wp-elevated)]/60 hover:border-[var(--wp-border)] hover:bg-[var(--wp-elevated)]'
                 }`}
               >
-                <div className="flex items-center justify-between gap-2">
+                <span
+                  className="absolute inset-y-2 left-0 w-[3px] rounded-r-full"
+                  style={{ backgroundColor: col?.color ?? 'var(--wp-accent)' }}
+                />
+                <div className="flex items-center justify-between gap-2 pl-1">
                   <div className="flex min-w-0 items-center gap-2">
                     <FileText
                       className={`h-3.5 w-3.5 shrink-0 ${
@@ -214,9 +245,11 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
                     </span>
                   )}
                 </div>
-                <div className="flex items-center justify-between pl-5 text-[11px] text-[var(--wp-text-muted)] tabular-nums">
-                  <span className="truncate">{doc.path}</span>
-                  <span className="shrink-0">{(doc.sizeBytes / 1024).toFixed(1)} KB</span>
+                <div className="flex items-center justify-between pl-6 text-[10.5px] text-[var(--wp-text-muted)] tabular-nums">
+                  <span className="truncate font-mono">{doc.path}</span>
+                  <span className="shrink-0 rounded bg-[var(--wp-hover)] px-1 py-0.2 font-mono">
+                    {(doc.sizeBytes / 1024).toFixed(1)} KB
+                  </span>
                 </div>
               </button>
             )
@@ -292,11 +325,18 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
               </div>
 
               <div className="flex items-center gap-2">
-                {/* 三态阅读模式切换 */}
+                {editNotice && (
+                  <span className="text-[11.5px] text-[var(--wp-emerald-text)]">
+                    {editNotice}
+                  </span>
+                )}
+
+                {/* 四态阅读模式切换 */}
                 <div className="flex rounded-md border border-[var(--wp-border)] bg-[var(--wp-sub)] p-0.5 text-[11px]">
                   {(
                     [
                       { key: 'read', label: '阅读', icon: <BookOpen className="h-3 w-3" /> },
+                      { key: 'edit', label: '编辑', icon: <Pencil className="h-3 w-3" /> },
                       {
                         key: 'chunks',
                         label: `切片 (${chunks.length})`,
@@ -307,7 +347,10 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
                   ).map((m) => (
                     <button
                       key={m.key}
-                      onClick={() => setReaderMode(m.key)}
+                      onClick={() => {
+                        if (m.key === 'edit') setEditDraft(activeDoc.content)
+                        setReaderMode(m.key)
+                      }}
                       className={`flex items-center gap-1 rounded px-2 py-0.5 transition tabular-nums ${
                         readerMode === m.key
                           ? 'bg-[var(--wp-active)] font-medium text-[var(--wp-text-strong)]'
@@ -351,26 +394,74 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
               </div>
             </div>
 
-            {/* 内容主区 */}
-            <div className="flex min-h-0 flex-1">
-              <div className="flex-1 overflow-y-auto px-8 py-6">
-                <div className="mx-auto max-w-4xl">
-                  {/* 识别实体条 */}
-                  <div className="mb-5 flex flex-wrap items-center gap-1.5 border-b border-[var(--wp-border-soft)] pb-3.5">
-                    <span className="text-[11px] text-[var(--wp-text-muted)]">关联实体:</span>
-                    {activeDoc.entities.length > 0 ? (
-                      activeDoc.entities.map((ent) => (
-                        <button
-                          key={ent}
-                          onClick={() => onJumpToRag(ent)}
-                          className="rounded bg-[var(--wp-hover)] px-2 py-0.5 text-[11px] text-[var(--wp-text-secondary)] transition hover:bg-[var(--wp-accent-soft)] hover:text-[var(--wp-accent-text)]"
-                        >
-                          {ent}
-                        </button>
-                      ))
-                    ) : (
-                      <span className="text-[11px] text-[var(--wp-text-faint)]">纯文本索引</span>
-                    )}
+            {/* 书桌纸张阅读主区 */}
+            {readerMode === 'edit' ? (
+              <div className="wp-tactile-well flex min-h-0 flex-1 flex-col p-5">
+                <div className="mb-3 flex items-center justify-between">
+                  <div className="font-mono text-[11.5px] text-[var(--wp-text-muted)]">
+                    原地编辑 · 保存后将自动重新切片、抽取实体并对齐 512d 向量
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditDraft(activeDoc.content)
+                        setReaderMode('read')
+                      }}
+                      className="rounded-md border border-[var(--wp-border)] bg-[var(--wp-elevated)] px-2.5 py-1 text-[12px] text-[var(--wp-text-muted)] transition hover:text-[var(--wp-text-strong)]"
+                    >
+                      取消
+                    </button>
+                    <button
+                      type="button"
+                      disabled={savingEdit || !editDraft.trim()}
+                      onClick={handleSaveExistingDoc}
+                      className="flex items-center gap-1.5 rounded-md bg-[var(--wp-accent)] px-3 py-1 text-[12px] font-medium text-[var(--wp-accent-ink)] transition hover:opacity-90 disabled:opacity-50"
+                    >
+                      <Save className="h-3.5 w-3.5" />
+                      {savingEdit ? '索引中...' : '保存并重建索引'}
+                    </button>
+                  </div>
+                </div>
+                <div className="grid min-h-0 flex-1 grid-cols-2 gap-5">
+                  <textarea
+                    value={editDraft}
+                    onChange={(e) => setEditDraft(e.target.value)}
+                    className="wp-tactile-card resize-none rounded-xl p-4 font-mono text-[13px] leading-6 text-[var(--wp-text)] outline-none focus:border-[var(--wp-accent)]"
+                  />
+                  <div className="wp-paper-sheet overflow-y-auto rounded-xl px-7 py-6">
+                    <MarkdownRenderer content={editDraft} onEntityClick={onJumpToRag} />
+                  </div>
+                </div>
+              </div>
+            ) : (
+            <div className="wp-tactile-well flex min-h-0 flex-1">
+              <div className="flex-1 overflow-y-auto px-6 py-6 md:px-10">
+                <div className="wp-paper-sheet mx-auto max-w-4xl rounded-xl px-7 py-7 md:px-10 md:py-8">
+                  {/* 识别实体条与纸张页眉 */}
+                  <div className="mb-6 flex flex-wrap items-center justify-between gap-2 border-b border-[var(--wp-border)] pb-4">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-[11px] font-medium text-[var(--wp-text-muted)]">
+                        关联实体:
+                      </span>
+                      {activeDoc.entities.length > 0 ? (
+                        activeDoc.entities.map((ent) => (
+                          <button
+                            key={ent}
+                            onClick={() => onJumpToRag(ent)}
+                            className="rounded-md border border-[var(--wp-border)] bg-[var(--wp-sub)] px-2 py-0.5 text-[11px] text-[var(--wp-text-secondary)] transition hover:border-[var(--wp-accent)]/40 hover:bg-[var(--wp-accent-soft)] hover:text-[var(--wp-accent-text)]"
+                          >
+                            {ent}
+                          </button>
+                        ))
+                      ) : (
+                        <span className="text-[11px] text-[var(--wp-text-faint)]">纯文本索引</span>
+                      )}
+                    </div>
+
+                    <div className="font-mono text-[10.5px] text-[var(--wp-text-faint)] tabular-nums">
+                      {chunks.length} CHUNKS · {(activeDoc.sizeBytes / 1024).toFixed(1)} KB
+                    </div>
                   </div>
 
                   {readerMode === 'read' && (
@@ -381,17 +472,17 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
                   )}
 
                   {readerMode === 'chunks' && (
-                    <div className="space-y-4">
+                    <div className="space-y-3.5">
                       {chunks.map((chunk) => {
                         const isChunkSelected = activeChunkId === chunk.id
                         return (
                           <div
                             key={chunk.id}
                             onClick={() => setActiveChunkId(chunk.id)}
-                            className={`group relative grid cursor-pointer grid-cols-[1fr_112px] gap-6 rounded-md px-3 py-2.5 transition ${
+                            className={`wp-tactile-card group relative grid cursor-pointer grid-cols-[1fr_116px] gap-5 rounded-xl px-4 py-3.5 transition ${
                               isChunkSelected
-                                ? 'bg-[var(--wp-hover)]'
-                                : 'hover:bg-[var(--wp-hover)]/60'
+                                ? 'border-[var(--wp-accent)]/60 ring-1 ring-[var(--wp-accent)]/25'
+                                : 'hover:border-[var(--wp-border-strong)]'
                             }`}
                           >
                             <div className="min-w-0">
@@ -413,9 +504,11 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
                               }`}
                             >
                               <div>
-                                <div>#{String(chunk.chunkIndex + 1).padStart(2, '0')}</div>
+                                <div className="font-semibold">
+                                  CARD #{String(chunk.chunkIndex + 1).padStart(2, '0')}
+                                </div>
                                 <div className="mt-0.5 text-[var(--wp-text-muted)]">
-                                  {chunk.tokenCount}t
+                                  {chunk.tokenCount} tokens
                                 </div>
                               </div>
                               <div className="text-[10px] text-[var(--wp-text-faint)]">
@@ -436,18 +529,19 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
                 </div>
               </div>
 
-              {/* 右侧轻量文档大纲 TOC */}
+              {/* 右侧书签式大纲 TOC */}
               {readerMode === 'read' && showToc && headings.length > 1 && (
-                <aside className="hidden w-[200px] shrink-0 overflow-y-auto border-l border-[var(--wp-border)] px-3.5 py-6 xl:block">
-                  <div className="mb-2.5 text-[10.5px] font-medium tracking-wide text-[var(--wp-text-faint)]">
-                    文档大纲
+                <aside className="hidden w-[210px] shrink-0 overflow-y-auto border-l border-[var(--wp-border)] bg-[var(--wp-elevated)]/70 px-4 py-6 xl:block">
+                  <div className="mb-3 flex items-center gap-1.5 font-mono text-[10.5px] font-medium tracking-wider text-[var(--wp-text-faint)]">
+                    <span className="h-1.5 w-1.5 rounded-full bg-[var(--wp-accent)]" />
+                    PAGE INDEX
                   </div>
-                  <div className="space-y-1.5">
+                  <div className="space-y-1.5 border-l border-[var(--wp-border)] pl-2.5">
                     {headings.map((h, i) => (
                       <div
                         key={`${h.line}-${i}`}
-                        style={{ paddingLeft: `${(h.level - 1) * 10}px` }}
-                        className="truncate text-[11.5px] text-[var(--wp-text-muted)]"
+                        style={{ paddingLeft: `${(h.level - 1) * 8}px` }}
+                        className="truncate text-[11.5px] text-[var(--wp-text-muted)] transition hover:text-[var(--wp-text-strong)]"
                         title={h.text}
                       >
                         {h.text}
@@ -457,6 +551,7 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
                 </aside>
               )}
             </div>
+            )}
           </>
         ) : (
           <div className="flex h-full items-center justify-center text-[13px] text-[var(--wp-text-muted)]">

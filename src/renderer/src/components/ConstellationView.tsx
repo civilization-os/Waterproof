@@ -1,5 +1,16 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
-import { RotateCcw, Sparkles, FileText, Tag, Pause, Play, Shuffle } from 'lucide-react'
+import {
+  RotateCcw,
+  Sparkles,
+  FileText,
+  Tag,
+  Pause,
+  Play,
+  Shuffle,
+  ZoomIn,
+  ZoomOut,
+  X
+} from 'lucide-react'
 import type { Collection, ConstellationGraph, ConstellationNode } from '@core/types'
 
 interface ConstellationViewProps {
@@ -20,6 +31,13 @@ interface SimNode extends ConstellationNode {
   phase: number
   clusterCx: number
   clusterCy: number
+}
+
+interface LabelBox {
+  x: number
+  y: number
+  w: number
+  h: number
 }
 
 const CLUSTER_COLORS_DARK: Record<string, string> = {
@@ -50,6 +68,37 @@ function getClusterColor(
     : '#64748B'
 }
 
+function drawRoundedRectPath(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number
+) {
+  const radius = Math.min(r, w / 2, h / 2)
+  ctx.beginPath()
+  ctx.moveTo(x + radius, y)
+  ctx.lineTo(x + w - radius, y)
+  ctx.quadraticCurveTo(x + w, y, x + w, y + radius)
+  ctx.lineTo(x + w, y + h - radius)
+  ctx.quadraticCurveTo(x + w, y + h, x + w - radius, y + h)
+  ctx.lineTo(x + radius, y + h)
+  ctx.quadraticCurveTo(x, y + h, x, y + h - radius)
+  ctx.lineTo(x, y + radius)
+  ctx.quadraticCurveTo(x, y, x + radius, y)
+  ctx.closePath()
+}
+
+function boxesOverlap(a: LabelBox, b: LabelBox, pad = 4): boolean {
+  return !(
+    a.x + a.w + pad < b.x ||
+    b.x + b.w + pad < a.x ||
+    a.y + a.h + pad < b.y ||
+    b.y + b.h + pad < a.y
+  )
+}
+
 export const ConstellationView: React.FC<ConstellationViewProps> = ({
   graph,
   collections,
@@ -67,14 +116,16 @@ export const ConstellationView: React.FC<ConstellationViewProps> = ({
   )
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null)
   const [physicsPaused, setPhysicsPaused] = useState(false)
+  const [spreadScale, setSpreadScale] = useState<'cozy' | 'wide'>('wide')
 
   // 实时物理模拟与渲染状态全部保存在 ref 中，避免 60fps 帧循环触发 React 重渲染
   const simNodesRef = useRef<SimNode[]>([])
-  const transformRef = useRef({ x: 0, y: 0, scale: 1 })
+  const transformRef = useRef({ x: 0, y: 0, scale: 0.96 })
   const selectedIdRef = useRef<string | null>(selectedNodeId)
   const hoveredIdRef = useRef<string | null>(hoveredNodeId)
   const pausedRef = useRef(physicsPaused)
   const themeRef = useRef(theme)
+  const spreadRef = useRef(spreadScale)
 
   const dragNodeRef = useRef<{
     nodeId: string | null
@@ -108,6 +159,10 @@ export const ConstellationView: React.FC<ConstellationViewProps> = ({
     themeRef.current = theme
   }, [theme])
 
+  useEffect(() => {
+    spreadRef.current = spreadScale
+  }, [spreadScale])
+
   const visibleNodes = useMemo(() => {
     return graph.nodes.filter((n) => filterKind === 'all' || n.kind === filterKind)
   }, [graph.nodes, filterKind])
@@ -126,32 +181,36 @@ export const ConstellationView: React.FC<ConstellationViewProps> = ({
   const visibleEdgesRef = useRef(visibleEdges)
   visibleEdgesRef.current = visibleEdges
 
-  // 初始化或更新物理节点（尽量保留已有坐标，实现平滑过渡）
+  // 初始化或更新物理节点（更大簇距与黄金螺旋初始散开，避免中心扎堆）
   useEffect(() => {
     const prevMap = new Map(simNodesRef.current.map((n) => [n.id, n]))
     const clusterIds = Array.from(new Set(visibleNodes.map((n) => n.cluster)))
     const clusterCenters = new Map<string, { cx: number; cy: number }>()
     clusterIds.forEach((cid, idx) => {
-      const angle = (idx / Math.max(1, clusterIds.length)) * Math.PI * 2 - Math.PI / 4
-      const dist = clusterIds.length > 1 ? 160 : 0
+      const angle = (idx / Math.max(1, clusterIds.length)) * Math.PI * 2 - Math.PI / 3
+      const dist = clusterIds.length > 1 ? 215 : 0
       clusterCenters.set(cid, {
         cx: Math.cos(angle) * dist,
         cy: Math.sin(angle) * dist
       })
     })
 
+    const clusterCounters = new Map<string, number>()
     const nextNodes: SimNode[] = visibleNodes.map((n, i) => {
       const center = clusterCenters.get(n.cluster) ?? { cx: 0, cy: 0 }
       const existing = prevMap.get(n.id)
-      const angle = (i * 2.39996) % (Math.PI * 2)
-      const r = 45 + Math.sqrt(i + 1) * 26
+      const localIdx = clusterCounters.get(n.cluster) ?? 0
+      clusterCounters.set(n.cluster, localIdx + 1)
+
+      const angle = localIdx * 2.39996
+      const r = 60 + Math.sqrt(localIdx + 1) * 44
       return {
         ...n,
         x: existing ? existing.x : center.cx + Math.cos(angle) * r,
         y: existing ? existing.y : center.cy + Math.sin(angle) * r,
-        vx: existing ? existing.vx : (Math.random() - 0.5) * 1.6,
-        vy: existing ? existing.vy : (Math.random() - 0.5) * 1.6,
-        radius: n.kind === 'entity' ? Math.min(9.5, 4.8 + n.weight * 0.9) : 5.5,
+        vx: existing ? existing.vx : (Math.random() - 0.5) * 1.2,
+        vy: existing ? existing.vy : (Math.random() - 0.5) * 1.2,
+        radius: n.kind === 'entity' ? Math.min(10.5, 5.4 + n.weight * 0.9) : 6.2,
         phase: existing ? existing.phase : i * 0.73,
         clusterCx: center.cx,
         clusterCy: center.cy
@@ -172,14 +231,20 @@ export const ConstellationView: React.FC<ConstellationViewProps> = ({
   const scatterNodes = () => {
     for (const n of simNodesRef.current) {
       const ang = Math.random() * Math.PI * 2
-      const speed = 6 + Math.random() * 8
+      const speed = 7 + Math.random() * 9
       n.vx += Math.cos(ang) * speed
       n.vy += Math.sin(ang) * speed
     }
     if (physicsPaused) setPhysicsPaused(false)
   }
 
-  // 60fps 实时力导向物理 + 星轨动效渲染循环
+  const adjustZoom = (factor: number) => {
+    const t = transformRef.current
+    const nextScale = Math.max(0.45, Math.min(2.6, t.scale * factor))
+    transformRef.current = { ...t, scale: nextScale }
+  }
+
+  // 60fps 实时力导向物理 + 星象仪盘面渲染循环
   useEffect(() => {
     const canvas = canvasRef.current
     const container = containerRef.current
@@ -208,20 +273,27 @@ export const ConstellationView: React.FC<ConstellationViewProps> = ({
       const edges = visibleEdgesRef.current
       const nodeMap = new Map(nodes.map((n) => [n.id, n]))
       const draggedId = dragNodeRef.current.nodeId
+      const spreadMul = spreadRef.current === 'wide' ? 1.28 : 0.92
 
-      // 1. 实时物理步进
+      // 1. 实时物理步进（强化近距避让与舒展弹簧距离）
       if (!pausedRef.current && nodes.length > 0) {
-        // 节点间库仑斥力
+        const minComfortableDist = 66 * spreadMul
+
         for (let i = 0; i < nodes.length; i++) {
           for (let j = i + 1; j < nodes.length; j++) {
             const a = nodes[i]
             const b = nodes[j]
             const dx = b.x - a.x
             const dy = b.y - a.y
-            const distSq = Math.max(40, dx * dx + dy * dy)
-            if (distSq > 160000) continue
+            const distSq = Math.max(36, dx * dx + dy * dy)
+            if (distSq > 260000) continue
             const dist = Math.sqrt(distSq)
-            const force = Math.min(2.8, 1200 / distSq)
+
+            // 库仑斥力 + 近距软碰撞排斥，防止中心扎堆
+            let force = Math.min(4.6, (3400 * spreadMul) / distSq)
+            if (dist < minComfortableDist) {
+              force += (minComfortableDist - dist) * 0.045
+            }
             const fx = (dx / dist) * force
             const fy = (dy / dist) * force
             a.vx -= fx
@@ -231,7 +303,7 @@ export const ConstellationView: React.FC<ConstellationViewProps> = ({
           }
         }
 
-        // 连线弹簧引力
+        // 连线弹簧引力（适度拉长自然长度，给标签留出安全走廊）
         for (const e of edges) {
           const a = nodeMap.get(e.source)
           const b = nodeMap.get(e.target)
@@ -239,8 +311,8 @@ export const ConstellationView: React.FC<ConstellationViewProps> = ({
           const dx = b.x - a.x
           const dy = b.y - a.y
           const dist = Math.sqrt(dx * dx + dy * dy) || 1
-          const restLen = e.relation === 'mentions' ? 92 : 112
-          const pull = (dist - restLen) * 0.012
+          const restLen = (e.relation === 'mentions' ? 132 : 158) * spreadMul
+          const pull = (dist - restLen) * 0.0095
           const fx = (dx / dist) * pull
           const fy = (dy / dist) * pull
           a.vx += fx
@@ -249,17 +321,17 @@ export const ConstellationView: React.FC<ConstellationViewProps> = ({
           b.vy -= fy
         }
 
-        // 聚簇归位 + 星体微呼吸扰动（让星图在稳态下依然像星空般轻轻呼吸）
+        // 聚簇轻归位 + 微呼吸浮动
         for (const n of nodes) {
           if (n.id === draggedId) {
             n.vx = 0
             n.vy = 0
             continue
           }
-          const breezeX = Math.sin(now * 0.00075 + n.phase) * 0.045
-          const breezeY = Math.cos(now * 0.00068 + n.phase * 1.3) * 0.045
-          n.vx += (n.clusterCx - n.x) * 0.0045 + breezeX
-          n.vy += (n.clusterCy - n.y) * 0.0045 + breezeY
+          const breezeX = Math.sin(now * 0.00072 + n.phase) * 0.035
+          const breezeY = Math.cos(now * 0.00065 + n.phase * 1.3) * 0.035
+          n.vx += (n.clusterCx * spreadMul - n.x) * 0.0028 + breezeX
+          n.vy += (n.clusterCy * spreadMul - n.y) * 0.0028 + breezeY
           n.vx *= 0.86
           n.vy *= 0.86
           n.x += n.vx
@@ -267,7 +339,7 @@ export const ConstellationView: React.FC<ConstellationViewProps> = ({
         }
       }
 
-      // 2. 绘制 Canvas 帧
+      // 2. 绘制 Canvas 帧（天文星象仪盘面 + 玻璃珠节点 + 碰撞避让标签胶囊）
       const ctx = canvas.getContext('2d')
       if (ctx) {
         const dpr = window.devicePixelRatio || 1
@@ -289,82 +361,132 @@ export const ConstellationView: React.FC<ConstellationViewProps> = ({
           }
         }
 
-        ctx.fillStyle = isLight ? '#F7F6F3' : '#090A0D'
+        // 背景底色 + 温和径向仪盘光晕
+        ctx.fillStyle = isLight ? '#F4F3EE' : '#090A0E'
         ctx.fillRect(0, 0, width, height)
 
-        const cx = width / 2 + t.x - (selId ? 110 : 0)
+        const cx = width / 2 + t.x - (selId ? 130 : 0)
         const cy = height / 2 + t.y
+
+        const bgGlow = ctx.createRadialGradient(cx, cy, 20, cx, cy, Math.max(width, height) * 0.58)
+        if (isLight) {
+          bgGlow.addColorStop(0, 'rgba(255, 255, 255, 0.78)')
+          bgGlow.addColorStop(1, 'rgba(235, 232, 224, 0.45)')
+        } else {
+          bgGlow.addColorStop(0, 'rgba(124, 140, 255, 0.05)')
+          bgGlow.addColorStop(1, 'rgba(9, 10, 14, 0)')
+        }
+        ctx.fillStyle = bgGlow
+        ctx.fillRect(0, 0, width, height)
 
         ctx.save()
         ctx.translate(cx, cy)
         ctx.scale(t.scale, t.scale)
 
-        // 天文同心星轨（缓慢旋转的虚线弧段 + 静态细环）
-        for (const [idx, r] of [115, 220, 330].entries()) {
+        // 天文星象仪十字测绘线与角度刻度盘
+        ctx.strokeStyle = isLight ? 'rgba(15, 23, 42, 0.05)' : 'rgba(255, 255, 255, 0.03)'
+        ctx.lineWidth = 1 / t.scale
+        ctx.beginPath()
+        ctx.moveTo(-480, 0)
+        ctx.lineTo(480, 0)
+        ctx.moveTo(0, -480)
+        ctx.lineTo(0, 480)
+        ctx.stroke()
+
+        for (const [idx, r] of [125, 240, 360].entries()) {
           ctx.beginPath()
           ctx.arc(0, 0, r, 0, Math.PI * 2)
           ctx.strokeStyle = isLight
-            ? 'rgba(15, 23, 42, 0.055)'
-            : 'rgba(255, 255, 255, 0.032)'
+            ? 'rgba(15, 23, 42, 0.075)'
+            : 'rgba(255, 255, 255, 0.045)'
           ctx.lineWidth = 1 / t.scale
           ctx.stroke()
+
+          // 最外环画 24 等分天文刻度齿
+          if (idx === 2) {
+            ctx.strokeStyle = isLight
+              ? 'rgba(15, 23, 42, 0.14)'
+              : 'rgba(255, 255, 255, 0.1)'
+            for (let deg = 0; deg < 360; deg += 15) {
+              const rad = (deg * Math.PI) / 180
+              const tickLen = deg % 45 === 0 ? 9 : 4
+              ctx.beginPath()
+              ctx.moveTo(Math.cos(rad) * (r - tickLen), Math.sin(rad) * (r - tickLen))
+              ctx.lineTo(Math.cos(rad) * r, Math.sin(rad) * r)
+              ctx.stroke()
+            }
+          }
 
           // 缓慢游走的星轨光弧
           const arcStart = now * 0.00012 * (idx % 2 === 0 ? 1 : -1) + idx * 2.1
           ctx.beginPath()
-          ctx.arc(0, 0, r, arcStart, arcStart + 0.45)
+          ctx.arc(0, 0, r, arcStart, arcStart + 0.5)
           ctx.strokeStyle = isLight
-            ? 'rgba(79, 70, 229, 0.14)'
-            : 'rgba(124, 140, 255, 0.14)'
-          ctx.lineWidth = 1.2 / t.scale
+            ? 'rgba(79, 70, 229, 0.22)'
+            : 'rgba(124, 140, 255, 0.22)'
+          ctx.lineWidth = 1.4 / t.scale
           ctx.stroke()
         }
 
-        // 绘制连线与活跃星光流粒子
-        for (let eIdx = 0; eIdx < edges.length; eIdx++) {
-          const edge = edges[eIdx]
-          const a = nodeMap.get(edge.source)
-          const b = nodeMap.get(edge.target)
-          if (!a || !b) continue
-          const isHighlighted =
-            Boolean(activeFocusId) &&
-            (edge.source === activeFocusId || edge.target === activeFocusId)
+        // 先绘制非高亮背景弧线，再绘制高亮弧线，避免遮挡关系混乱
+        const drawEdgesPass = (highlightPass: boolean) => {
+          for (let eIdx = 0; eIdx < edges.length; eIdx++) {
+            const edge = edges[eIdx]
+            const a = nodeMap.get(edge.source)
+            const b = nodeMap.get(edge.target)
+            if (!a || !b) continue
+            const isHighlighted =
+              Boolean(activeFocusId) &&
+              (edge.source === activeFocusId || edge.target === activeFocusId)
+            if (isHighlighted !== highlightPass) continue
 
-          ctx.beginPath()
-          ctx.moveTo(a.x, a.y)
-          ctx.lineTo(b.x, b.y)
-          if (activeFocusId) {
-            ctx.strokeStyle = isHighlighted
-              ? isLight
-                ? 'rgba(79, 70, 229, 0.52)'
-                : 'rgba(124, 140, 255, 0.56)'
-              : isLight
-                ? 'rgba(15, 23, 42, 0.04)'
-                : 'rgba(255, 255, 255, 0.028)'
-            ctx.lineWidth = (isHighlighted ? 1.35 : 0.7) / t.scale
-          } else {
-            ctx.strokeStyle = isLight
-              ? 'rgba(15, 23, 42, 0.12)'
-              : 'rgba(255, 255, 255, 0.08)'
-            ctx.lineWidth = 0.85 / t.scale
-          }
-          ctx.stroke()
+            // 使用轻微弧线避免多条边在中心交叉成一团黑线
+            const dx = b.x - a.x
+            const dy = b.y - a.y
+            const dist = Math.hypot(dx, dy) || 1
+            const bend = ((eIdx % 2 === 0 ? 1 : -1) * Math.min(22, dist * 0.09))
+            const mx = (a.x + b.x) / 2 - (dy / dist) * bend
+            const my = (a.y + b.y) / 2 + (dx / dist) * bend
 
-          // 高亮边上的流动星光粒子
-          if (isHighlighted) {
-            const flow = ((now * 0.00055 + eIdx * 0.19) % 1)
-            const px = a.x + (b.x - a.x) * flow
-            const py = a.y + (b.y - a.y) * flow
             ctx.beginPath()
-            ctx.arc(px, py, 2.2 / Math.max(0.7, t.scale), 0, Math.PI * 2)
-            ctx.fillStyle = isLight ? '#4F46E5' : '#A5B4FC'
-            ctx.fill()
+            ctx.moveTo(a.x, a.y)
+            ctx.quadraticCurveTo(mx, my, b.x, b.y)
+            if (activeFocusId) {
+              ctx.strokeStyle = isHighlighted
+                ? isLight
+                  ? 'rgba(79, 70, 229, 0.58)'
+                  : 'rgba(129, 140, 248, 0.65)'
+                : isLight
+                  ? 'rgba(15, 23, 42, 0.07)'
+                  : 'rgba(255, 255, 255, 0.05)'
+              ctx.lineWidth = (isHighlighted ? 1.55 : 0.8) / t.scale
+            } else {
+              ctx.strokeStyle = isLight
+                ? 'rgba(15, 23, 42, 0.16)'
+                : 'rgba(255, 255, 255, 0.11)'
+              ctx.lineWidth = 0.9 / t.scale
+            }
+            ctx.stroke()
+
+            // 高亮弧线上的二次贝塞尔流动星光脉冲
+            if (isHighlighted) {
+              const s = (now * 0.0005 + eIdx * 0.17) % 1
+              const inv = 1 - s
+              const px = inv * inv * a.x + 2 * inv * s * mx + s * s * b.x
+              const py = inv * inv * a.y + 2 * inv * s * my + s * s * b.y
+              ctx.beginPath()
+              ctx.arc(px, py, 2.4 / Math.max(0.75, t.scale), 0, Math.PI * 2)
+              ctx.fillStyle = isLight ? '#4F46E5' : '#C7D2FE'
+              ctx.fill()
+            }
           }
         }
+        drawEdgesPass(false)
+        drawEdgesPass(true)
 
-        // 绘制节点与呼吸光环
+        // 绘制节点（分背景层与聚焦前景层，带玻璃珠高光与柔影）
         const pulse = 0.5 + 0.5 * Math.sin(now * 0.004)
-        for (const node of nodes) {
+        const drawNodeShape = (node: SimNode) => {
           const color = getClusterColor(node.cluster, node.kind, curTheme)
           const isSelected = node.id === selId
           const isHovered = node.id === hovId
@@ -372,23 +494,32 @@ export const ConstellationView: React.FC<ConstellationViewProps> = ({
           const dimmed = Boolean(activeFocusId && !isNeighbor)
 
           if (isSelected || isHovered) {
-            const haloR = node.radius + 6 + (isSelected ? pulse * 4 : 1)
+            const haloR = node.radius + 7 + (isSelected ? pulse * 4 : 1.5)
             ctx.beginPath()
             ctx.arc(node.x, node.y, haloR, 0, Math.PI * 2)
-            ctx.fillStyle = `${color}22`
+            ctx.fillStyle = `${color}24`
             ctx.fill()
 
+            ctx.save()
+            ctx.setLineDash([3 / t.scale, 3 / t.scale])
+            ctx.lineDashOffset = -now * 0.015
             ctx.beginPath()
-            ctx.arc(node.x, node.y, node.radius + 3.5 + pulse * 1.2, 0, Math.PI * 2)
-            ctx.strokeStyle = `${color}99`
-            ctx.lineWidth = 1 / t.scale
+            ctx.arc(node.x, node.y, node.radius + 4.5, 0, Math.PI * 2)
+            ctx.strokeStyle = `${color}CC`
+            ctx.lineWidth = 1.2 / t.scale
             ctx.stroke()
+            ctx.restore()
           }
 
-          ctx.globalAlpha = dimmed ? 0.24 : 1
+          ctx.globalAlpha = dimmed ? 0.5 : 1
+          ctx.save()
+          ctx.shadowColor = isLight ? 'rgba(15, 23, 42, 0.2)' : 'rgba(0, 0, 0, 0.6)'
+          ctx.shadowBlur = isSelected ? 10 : 5
+          ctx.shadowOffsetY = 2
+
           ctx.fillStyle = color
           if (node.kind === 'document') {
-            const r = node.radius + 0.5
+            const r = node.radius + 0.8
             ctx.beginPath()
             ctx.moveTo(node.x, node.y - r)
             ctx.lineTo(node.x + r, node.y)
@@ -396,28 +527,152 @@ export const ConstellationView: React.FC<ConstellationViewProps> = ({
             ctx.lineTo(node.x - r, node.y)
             ctx.closePath()
             ctx.fill()
+            ctx.shadowColor = 'transparent'
+            ctx.strokeStyle = isLight ? 'rgba(255,255,255,0.85)' : 'rgba(255,255,255,0.35)'
+            ctx.lineWidth = 1 / t.scale
+            ctx.stroke()
           } else {
             ctx.beginPath()
             ctx.arc(node.x, node.y, node.radius, 0, Math.PI * 2)
             ctx.fill()
+            ctx.shadowColor = 'transparent'
+
+            // 玻璃珠顶部微高光与外圈边缘描边
+            ctx.strokeStyle = isLight ? 'rgba(255,255,255,0.85)' : 'rgba(255,255,255,0.28)'
+            ctx.lineWidth = 1 / t.scale
+            ctx.stroke()
+
+            ctx.beginPath()
+            ctx.arc(
+              node.x - node.radius * 0.28,
+              node.y - node.radius * 0.28,
+              node.radius * 0.34,
+              0,
+              Math.PI * 2
+            )
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.38)'
+            ctx.fill()
+          }
+          ctx.restore()
+          ctx.globalAlpha = 1
+        }
+
+        const orderedNodes = [...nodes].sort((a, b) => {
+          const score = (n: SimNode) =>
+            n.id === selId ? 4 : n.id === hovId ? 3 : activeNeighborIds.has(n.id) ? 2 : 1
+          return score(a) - score(b)
+        })
+        for (const node of orderedNodes) {
+          drawNodeShape(node)
+        }
+
+        // 最后一层：按优先级执行 2D 标签碰撞检测 + 轻拟物胶囊底板渲染
+        const placedBoxes: LabelBox[] = []
+        // 先把所有圆点自身占据的小区域加入障碍，避免文字压到邻居圆点上
+        for (const n of nodes) {
+          const padR = n.radius + 3
+          placedBoxes.push({
+            x: n.x - padR,
+            y: n.y - padR,
+            w: padR * 2,
+            h: padR * 2
+          })
+        }
+
+        const labelQueue = [...nodes].sort((a, b) => {
+          const prio = (n: SimNode) =>
+            (n.id === selId ? 1000 : 0) +
+            (n.id === hovId ? 900 : 0) +
+            (activeNeighborIds.has(n.id) ? 300 : 0) +
+            n.weight * 10
+          return prio(b) - prio(a)
+        })
+
+        const fontSize = 11.5 / Math.max(0.85, Math.min(1.25, t.scale))
+        const pillH = fontSize + 6
+        const padX = 6
+
+        for (const node of labelQueue) {
+          const isSelected = node.id === selId
+          const isHovered = node.id === hovId
+          const isNeighbor = activeNeighborIds.has(node.id)
+          const dimmed = Boolean(activeFocusId && !isNeighbor)
+
+          ctx.font = `${isSelected || isHovered ? 600 : 500} ${fontSize}px -apple-system, "PingFang SC", "Segoe UI", sans-serif`
+          const textW = ctx.measureText(node.label).width
+          const pillW = textW + padX * 2
+          const gap = node.radius + 5
+
+          // 四个方向候选项：右侧 -> 左侧 -> 下方居中 -> 上方居中
+          const candidates: LabelBox[] = [
+            { x: node.x + gap, y: node.y - pillH / 2, w: pillW, h: pillH },
+            { x: node.x - gap - pillW, y: node.y - pillH / 2, w: pillW, h: pillH },
+            { x: node.x - pillW / 2, y: node.y + gap, w: pillW, h: pillH },
+            { x: node.x - pillW / 2, y: node.y - gap - pillH, w: pillW, h: pillH }
+          ]
+
+          let chosen: LabelBox | null = null
+          for (const cand of candidates) {
+            // 排除自己节点原本的障碍盒（因为 cand 已经偏移出去了）
+            const collides = placedBoxes.some((b) => {
+              const isSelfNodeBox =
+                Math.abs(b.x + b.w / 2 - node.x) < 1 &&
+                Math.abs(b.y + b.h / 2 - node.y) < 1
+              if (isSelfNodeBox) return false
+              return boxesOverlap(cand, b, 3)
+            })
+            if (!collides) {
+              chosen = cand
+              break
+            }
           }
 
-          if (!dimmed || node.weight >= 1.5) {
-            ctx.font = `${isSelected ? 600 : 400} ${11.5 / Math.max(0.85, Math.min(1.2, t.scale))}px -apple-system, "PingFang SC", sans-serif`
+          // 选中或悬停的节点即使拥挤也必须强制显示
+          if (!chosen && (isSelected || isHovered)) {
+            chosen = candidates[0]
+          }
+          // 普通非邻接节点如果四个方向都冲突，优先让位，保持盘面整洁
+          if (!chosen) continue
+
+          placedBoxes.push(chosen)
+
+          const color = getClusterColor(node.cluster, node.kind, curTheme)
+          ctx.save()
+          ctx.globalAlpha = dimmed ? 0.56 : 1
+
+          if (isSelected || isHovered || isNeighbor) {
+            drawRoundedRectPath(ctx, chosen.x, chosen.y, chosen.w, chosen.h, 5)
             ctx.fillStyle = isSelected
               ? isLight
-                ? '#09090B'
-                : '#FFFFFF'
-              : isNeighbor
-                ? isLight
-                  ? '#27272A'
-                  : '#D6DAE6'
-                : isLight
-                  ? 'rgba(39, 39, 42, 0.78)'
-                  : 'rgba(203, 208, 222, 0.72)'
-            ctx.fillText(node.label, node.x + node.radius + 6, node.y + 3.5)
+                ? 'rgba(255, 255, 255, 0.96)'
+                : 'rgba(20, 23, 32, 0.94)'
+              : isLight
+                ? 'rgba(255, 255, 255, 0.86)'
+                : 'rgba(17, 19, 26, 0.82)'
+            ctx.fill()
+            ctx.strokeStyle = isSelected
+              ? color
+              : isLight
+                ? 'rgba(15, 23, 42, 0.12)'
+                : 'rgba(255, 255, 255, 0.12)'
+            ctx.lineWidth = (isSelected ? 1.2 : 0.8) / t.scale
+            ctx.stroke()
           }
-          ctx.globalAlpha = 1
+
+          ctx.fillStyle = isSelected
+            ? isLight
+              ? '#09090B'
+              : '#FFFFFF'
+            : isNeighbor
+              ? isLight
+                ? '#18181B'
+                : '#E2E8F0'
+              : isLight
+                ? 'rgba(39, 39, 42, 0.85)'
+                : 'rgba(203, 213, 225, 0.8)'
+          ctx.textBaseline = 'middle'
+          ctx.fillText(node.label, chosen.x + padX, chosen.y + chosen.h / 2 + 0.5)
+          ctx.restore()
         }
 
         ctx.restore()
@@ -437,7 +692,7 @@ export const ConstellationView: React.FC<ConstellationViewProps> = ({
     const rect = canvasRef.current?.getBoundingClientRect()
     if (!rect) return { gx: 0, gy: 0 }
     const t = transformRef.current
-    const cx = rect.width / 2 + t.x - (selectedIdRef.current ? 110 : 0)
+    const cx = rect.width / 2 + t.x - (selectedIdRef.current ? 130 : 0)
     const cy = rect.height / 2 + t.y
     return {
       gx: (clientX - rect.left - cx) / t.scale,
@@ -448,7 +703,7 @@ export const ConstellationView: React.FC<ConstellationViewProps> = ({
   const findNodeAt = (clientX: number, clientY: number): SimNode | null => {
     const { gx, gy } = screenToGraph(clientX, clientY)
     let best: SimNode | null = null
-    let bestDist = 18 / transformRef.current.scale
+    let bestDist = 20 / transformRef.current.scale
     for (const n of simNodesRef.current) {
       const d = Math.hypot(n.x - gx, n.y - gy)
       if (d < bestDist) {
@@ -552,14 +807,8 @@ export const ConstellationView: React.FC<ConstellationViewProps> = ({
         onMouseUp={(e) => {
           if (dragNodeRef.current.nodeId) {
             const clickedId = dragNodeRef.current.nodeId
-            const wasMoved = dragNodeRef.current.moved
             dragNodeRef.current.nodeId = null
-            if (!wasMoved) {
-              setSelectedNodeId(clickedId)
-            } else {
-              // 松手时也选中该节点
-              setSelectedNodeId(clickedId)
-            }
+            setSelectedNodeId(clickedId)
             return
           }
           if (panRef.current.active) {
@@ -567,7 +816,7 @@ export const ConstellationView: React.FC<ConstellationViewProps> = ({
             panRef.current.active = false
             if (!wasMoved) {
               const hit = findNodeAt(e.clientX, e.clientY)
-              if (hit) setSelectedNodeId(hit.id)
+              setSelectedNodeId(hit ? hit.id : null)
             }
           }
         }}
@@ -584,7 +833,7 @@ export const ConstellationView: React.FC<ConstellationViewProps> = ({
           const factor = e.deltaY < 0 ? 1.12 : 0.89
           const nextScale = Math.max(0.45, Math.min(2.6, t.scale * factor))
           const ratio = nextScale / t.scale
-          const centerOffsetX = rect.width / 2 - (selectedIdRef.current ? 110 : 0)
+          const centerOffsetX = rect.width / 2 - (selectedIdRef.current ? 130 : 0)
           const centerOffsetY = rect.height / 2
           const mouseX = e.clientX - rect.left - centerOffsetX
           const mouseY = e.clientY - rect.top - centerOffsetY
@@ -596,9 +845,9 @@ export const ConstellationView: React.FC<ConstellationViewProps> = ({
         }}
       />
 
-      {/* 左上角悬浮筛选与物理控制条 */}
+      {/* 左上角悬浮星象仪控制台 */}
       <div
-        className="pointer-events-auto absolute left-4 top-4 flex items-center gap-1 rounded-lg border border-[var(--wp-border)] p-1 shadow-sm backdrop-blur-md"
+        className="wp-tactile-card pointer-events-auto absolute left-4 top-4 flex flex-wrap items-center gap-1 rounded-xl p-1 backdrop-blur-md"
         style={{ backgroundColor: 'var(--wp-hud)' }}
       >
         {(
@@ -617,44 +866,68 @@ export const ConstellationView: React.FC<ConstellationViewProps> = ({
           <button
             key={tab.key}
             onClick={() => setFilterKind(tab.key)}
-            className={`rounded-md px-2.5 py-1 text-[11.5px] transition tabular-nums ${
+            className={`rounded-lg px-2.5 py-1 text-[11.5px] transition tabular-nums ${
               filterKind === tab.key
-                ? 'bg-[var(--wp-active)] font-medium text-[var(--wp-text-strong)]'
+                ? 'bg-[var(--wp-active)] font-medium text-[var(--wp-text-strong)] shadow-2xs'
                 : 'text-[var(--wp-text-muted)] hover:text-[var(--wp-text-strong)]'
             }`}
           >
             {tab.label}
           </button>
         ))}
+
         <div className="mx-1 h-3.5 w-[1px] bg-[var(--wp-border-strong)]" />
+
+        <button
+          onClick={() => setSpreadScale((s) => (s === 'wide' ? 'cozy' : 'wide'))}
+          title="切换星图节点间距：舒展 / 紧凑"
+          className="rounded-lg px-2 py-1 font-mono text-[10.5px] text-[var(--wp-text-secondary)] transition hover:bg-[var(--wp-hover)] hover:text-[var(--wp-text-strong)]"
+        >
+          {spreadScale === 'wide' ? '舒展' : '紧凑'}
+        </button>
+
         <button
           onClick={() => setPhysicsPaused((v) => !v)}
           title={physicsPaused ? '恢复实时物理运动' : '暂停物理运动'}
-          className="rounded-md p-1 text-[var(--wp-text-muted)] transition hover:bg-[var(--wp-hover)] hover:text-[var(--wp-text-strong)]"
+          className="rounded-lg p-1.5 text-[var(--wp-text-muted)] transition hover:bg-[var(--wp-hover)] hover:text-[var(--wp-text-strong)]"
         >
           {physicsPaused ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
         </button>
         <button
           onClick={scatterNodes}
-          title="星图重新散开聚拢"
-          className="rounded-md p-1 text-[var(--wp-text-muted)] transition hover:bg-[var(--wp-hover)] hover:text-[var(--wp-text-strong)]"
+          title="星图重新散开排布"
+          className="rounded-lg p-1.5 text-[var(--wp-text-muted)] transition hover:bg-[var(--wp-hover)] hover:text-[var(--wp-text-strong)]"
         >
           <Shuffle className="h-3.5 w-3.5" />
         </button>
         <button
+          onClick={() => adjustZoom(1.18)}
+          title="放大星图"
+          className="rounded-lg p-1.5 text-[var(--wp-text-muted)] transition hover:bg-[var(--wp-hover)] hover:text-[var(--wp-text-strong)]"
+        >
+          <ZoomIn className="h-3.5 w-3.5" />
+        </button>
+        <button
+          onClick={() => adjustZoom(0.84)}
+          title="缩小星图"
+          className="rounded-lg p-1.5 text-[var(--wp-text-muted)] transition hover:bg-[var(--wp-hover)] hover:text-[var(--wp-text-strong)]"
+        >
+          <ZoomOut className="h-3.5 w-3.5" />
+        </button>
+        <button
           onClick={() => {
-            transformRef.current = { x: 0, y: 0, scale: 1 }
+            transformRef.current = { x: 0, y: 0, scale: 0.96 }
           }}
           title="重置星图视角"
-          className="rounded-md p-1 text-[var(--wp-text-muted)] transition hover:bg-[var(--wp-hover)] hover:text-[var(--wp-text-strong)]"
+          className="rounded-lg p-1.5 text-[var(--wp-text-muted)] transition hover:bg-[var(--wp-hover)] hover:text-[var(--wp-text-strong)]"
         >
           <RotateCcw className="h-3.5 w-3.5" />
         </button>
       </div>
 
-      {/* 左下角极简图例 */}
+      {/* 左下角轻量图例标尺 */}
       <div
-        className="pointer-events-none absolute bottom-4 left-4 flex items-center gap-3 rounded-md border border-[var(--wp-border)] px-3 py-1.5 text-[11px] text-[var(--wp-text-muted)] backdrop-blur-sm"
+        className="wp-tactile-card pointer-events-none absolute bottom-4 left-4 flex flex-wrap items-center gap-3 rounded-lg px-3 py-1.5 text-[11px] text-[var(--wp-text-muted)] backdrop-blur-md"
         style={{ backgroundColor: 'var(--wp-hud)' }}
       >
         {collections.map((c) => (
@@ -666,30 +939,39 @@ export const ConstellationView: React.FC<ConstellationViewProps> = ({
             {c.name}
           </span>
         ))}
-        <span className="text-[var(--wp-text-faint)]">
-          · 拖拽节点弹性牵引 / 拖拽空白平移 / 滚轮缩放
+        <span className="font-mono text-[10.5px] text-[var(--wp-text-faint)]">
+          · 节点弹性牵引 / 空白点击取消聚光 / 滚轮缩放
         </span>
       </div>
 
-      {/* 右侧悬浮检视抽屉 */}
+      {/* 右侧实体星图检视抽屉 */}
       {selectedNode && (
         <div
-          className="absolute bottom-4 right-4 top-4 flex w-[285px] flex-col rounded-xl border border-[var(--wp-border-strong)] p-4 shadow-lg backdrop-blur-xl"
+          className="wp-tactile-card absolute bottom-4 right-4 top-4 flex w-[290px] flex-col rounded-xl p-4 backdrop-blur-xl"
           style={{ backgroundColor: 'var(--wp-hud)' }}
         >
           <div className="border-b border-[var(--wp-border)] pb-3">
-            <div className="flex items-center gap-2 text-[11px] text-[var(--wp-text-muted)]">
-              <span
-                className="h-2 w-2 rounded-full"
-                style={{
-                  backgroundColor: getClusterColor(
-                    selectedNode.cluster,
-                    selectedNode.kind,
-                    theme
-                  )
-                }}
-              />
-              <span>{selectedNode.kind === 'entity' ? '核心概念实体' : '本地知识文档'}</span>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-[11px] text-[var(--wp-text-muted)]">
+                <span
+                  className="h-2.5 w-2.5 rounded-full"
+                  style={{
+                    backgroundColor: getClusterColor(
+                      selectedNode.cluster,
+                      selectedNode.kind,
+                      theme
+                    )
+                  }}
+                />
+                <span>{selectedNode.kind === 'entity' ? '核心概念实体' : '本地知识文档'}</span>
+              </div>
+              <button
+                onClick={() => setSelectedNodeId(null)}
+                title="退出聚光聚焦，浏览全图"
+                className="rounded p-1 text-[var(--wp-text-muted)] transition hover:bg-[var(--wp-hover)] hover:text-[var(--wp-text-strong)]"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
             </div>
             <div className="mt-1.5 text-[15px] font-semibold text-[var(--wp-text-strong)]">
               {selectedNode.label}
@@ -712,7 +994,7 @@ export const ConstellationView: React.FC<ConstellationViewProps> = ({
                   {selectedNode.aliases.map((alias) => (
                     <span
                       key={alias}
-                      className="rounded bg-[var(--wp-hover)] px-2 py-0.5 font-mono text-[11px] text-[var(--wp-text-secondary)]"
+                      className="rounded-md border border-[var(--wp-border)] bg-[var(--wp-elevated)] px-2 py-0.5 font-mono text-[11px] text-[var(--wp-text-secondary)]"
                     >
                       {alias}
                     </span>
@@ -733,10 +1015,10 @@ export const ConstellationView: React.FC<ConstellationViewProps> = ({
                     <button
                       key={dId}
                       onClick={() => onOpenDocument(dId)}
-                      className="flex w-full items-center justify-between rounded px-2 py-1 text-left text-[12px] text-[var(--wp-text)] transition hover:bg-[var(--wp-hover)] hover:text-[var(--wp-text-strong)]"
+                      className="flex w-full items-center justify-between rounded-md border border-transparent px-2 py-1 text-left text-[12px] text-[var(--wp-text)] transition hover:border-[var(--wp-border)] hover:bg-[var(--wp-elevated)] hover:text-[var(--wp-text-strong)]"
                     >
                       <span className="truncate">{docNode?.label ?? dId}</span>
-                      <span className="text-[10.5px] text-[var(--wp-text-muted)]">打开 →</span>
+                      <span className="text-[10.5px] text-[var(--wp-accent-text)]">打开 →</span>
                     </button>
                   )
                 })}
@@ -752,7 +1034,7 @@ export const ConstellationView: React.FC<ConstellationViewProps> = ({
                   <button
                     key={nb.id}
                     onClick={() => setSelectedNodeId(nb.id)}
-                    className="rounded border border-[var(--wp-border)] bg-[var(--wp-hover)] px-2 py-0.5 text-[11px] text-[var(--wp-text-secondary)] transition hover:border-[var(--wp-accent)]/50 hover:text-[var(--wp-text-strong)]"
+                    className="rounded-md border border-[var(--wp-border)] bg-[var(--wp-elevated)] px-2 py-0.5 text-[11px] text-[var(--wp-text-secondary)] shadow-2xs transition hover:border-[var(--wp-accent)]/60 hover:text-[var(--wp-text-strong)]"
                   >
                     {nb.label}
                   </button>
@@ -763,7 +1045,7 @@ export const ConstellationView: React.FC<ConstellationViewProps> = ({
 
           <button
             onClick={() => onLaunchRagWithNode(selectedNode.id, selectedNode.label)}
-            className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-lg bg-[var(--wp-accent-soft)] py-2 text-[12.5px] font-medium text-[var(--wp-accent-text)] transition hover:opacity-90"
+            className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-lg bg-[var(--wp-accent)] py-2 text-[12.5px] font-medium text-[var(--wp-accent-ink)] shadow-xs transition hover:opacity-90"
           >
             <Sparkles className="h-3.5 w-3.5" />
             限定此星图子图进行 RAG 检索
