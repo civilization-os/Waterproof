@@ -21,6 +21,7 @@ import {
   ModelMirror,
   ModelRole,
   ModelTierId,
+  RagProfile,
   RagSearchOptions,
   ResolvedModelTierId,
   ThemePreference,
@@ -33,6 +34,7 @@ import { AppUpdaterManager } from './updater'
 let mainWindow: BrowserWindow | null = null
 let tray: Tray | null = null
 let isQuitting = false
+let hasShownTrayHint = false
 let store!: KnowledgeStore
 let mcpHttp!: WaterproofMcpHttpServer
 let llamaManager!: LlamaManager
@@ -120,10 +122,38 @@ function buildSnapshot() {
     documents: store.getDocuments(),
     constellation: store.getConstellation(),
     totalChunks: store.getChunks().length,
+    trashCount: store.getTrash().length,
     dataDir,
     stdioCommandExample: app.isPackaged
       ? `"${packagedCmd}"`
       : `pnpm --dir "${process.cwd()}" mcp:stdio`
+  }
+}
+
+function revealMainWindow(bringToFront = true) {
+  if (!mainWindow || mainWindow.isDestroyed()) return
+  if (mainWindow.isMinimized()) {
+    mainWindow.restore()
+  }
+  if (!mainWindow.isVisible()) {
+    mainWindow.show()
+  }
+  if (!bringToFront) return
+
+  mainWindow.moveTop()
+  if (process.platform === 'win32') {
+    // 绕过 Windows 安装器 Finish 页 ExecShellAsUser 退出时的 Foreground Lock，确保窗口稳定置前获焦
+    mainWindow.setAlwaysOnTop(true, 'pop-up-menu')
+    mainWindow.focus()
+    setTimeout(() => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.setAlwaysOnTop(false)
+        mainWindow.focus()
+      }
+    }, 90)
+  } else {
+    app.focus({ steal: true })
+    mainWindow.focus()
   }
 }
 
@@ -140,7 +170,7 @@ function createWindow() {
     minHeight: 700,
     icon: createWindowIconPath(),
     backgroundColor: isLight ? '#F2F1EE' : '#0B0C0E',
-    show: false,
+    show: true,
     title: 'Waterproof — 本地知识库与 MCP 服务台',
     titleBarStyle: 'hidden',
     ...(process.platform === 'win32'
@@ -163,14 +193,33 @@ function createWindow() {
   })
 
   mainWindow.once('ready-to-show', () => {
-    mainWindow?.show()
+    revealMainWindow(true)
+  })
+
+  mainWindow.webContents.once('did-finish-load', () => {
+    revealMainWindow(true)
   })
 
   mainWindow.on('close', (e) => {
-    if (!isQuitting && tray) {
+    const closeBehavior = store.getMcpConfig().closeBehavior ?? 'tray'
+    if (!isQuitting && tray && closeBehavior === 'tray') {
       e.preventDefault()
       mainWindow?.hide()
+      if (process.platform === 'win32' && !hasShownTrayHint) {
+        hasShownTrayHint = true
+        try {
+          tray.displayBalloon({
+            title: 'Waterproof 已最小化到托盘',
+            content: '本地 MCP 服务仍在后台运行；可在「设置 → 关闭主窗口行为」修改为直接退出。',
+            iconType: 'info'
+          })
+        } catch {
+          // 忽略系统通知受限环境
+        }
+      }
+      return
     }
+    isQuitting = true
   })
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
@@ -194,8 +243,7 @@ function setupTray() {
       {
         label: '打开 Waterproof 工作台',
         click: () => {
-          mainWindow?.show()
-          mainWindow?.focus()
+          revealMainWindow(true)
         }
       },
       { type: 'separator' },
@@ -229,8 +277,7 @@ function setupTray() {
   }
 
   tray.on('double-click', () => {
-    mainWindow?.show()
-    mainWindow?.focus()
+    revealMainWindow(true)
   })
   refreshTrayMenu()
 }
@@ -331,6 +378,32 @@ function registerIpcHandlers() {
     return buildSnapshot()
   })
 
+  ipcMain.handle('kb:getTrash', () => store.getTrash())
+
+  ipcMain.handle('kb:restoreTrashItem', (_e, trashId: string) => {
+    const res = store.restoreTrashItem(trashId)
+    if (res.restored) {
+      mainWindow?.webContents.send('kb:changed')
+    }
+    return res
+  })
+
+  ipcMain.handle('kb:purgeTrashItem', (_e, trashId: string) => {
+    const ok = store.purgeTrashItem(trashId)
+    if (ok) {
+      mainWindow?.webContents.send('kb:changed')
+    }
+    return ok
+  })
+
+  ipcMain.handle('kb:emptyTrash', () => {
+    const count = store.emptyTrash()
+    if (count > 0) {
+      mainWindow?.webContents.send('kb:changed')
+    }
+    return count
+  })
+
   ipcMain.handle('rag:search', async (_e, options: RagSearchOptions) => {
     const cfg = store.getMcpConfig()
     return runAdvancedRagSearch(
@@ -346,6 +419,12 @@ function registerIpcHandlers() {
       options
     )
   })
+
+  ipcMain.handle('rag:getProfile', () => store.getRagProfile())
+
+  ipcMain.handle('rag:updateProfile', (_e, partial: Partial<RagProfile>) =>
+    store.updateRagProfile(partial)
+  )
 
   ipcMain.handle('mcp:getState', () => ({
     config: store.getMcpConfig(),
@@ -544,11 +623,7 @@ if (!gotSingleInstanceLock) {
   app.quit()
 } else {
   app.on('second-instance', () => {
-    if (mainWindow) {
-      if (mainWindow.isMinimized()) mainWindow.restore()
-      mainWindow.show()
-      mainWindow.focus()
-    }
+    revealMainWindow(true)
   })
 }
 
@@ -638,7 +713,7 @@ app.whenReady().then(async () => {
     if (BrowserWindow.getAllWindows().length === 0) {
       createWindow()
     } else {
-      mainWindow?.show()
+      revealMainWindow(true)
     }
   })
 })

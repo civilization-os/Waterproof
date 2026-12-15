@@ -13,7 +13,9 @@ import {
   Sun,
   Moon,
   Cpu,
-  Trash2
+  Trash2,
+  PanelLeftClose,
+  PanelLeftOpen
 } from 'lucide-react'
 import type {
   AppUpdateState,
@@ -53,6 +55,7 @@ export default function App() {
   const [resolvedTheme, setResolvedTheme] = useState<'dark' | 'light'>('dark')
   const [engineStatus, setEngineStatus] = useState<LlamaEngineStatus | null>(null)
   const [updateState, setUpdateState] = useState<AppUpdateState | null>(null)
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
 
   const applyTheme = async (pref: ThemePreference, persistToMain = true) => {
     const resolved = resolveTheme(pref)
@@ -120,6 +123,11 @@ export default function App() {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault()
         setPaletteOpen((v) => !v)
+        return
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key === '\\') {
+        e.preventDefault()
+        setSidebarCollapsed((v) => !v)
         return
       }
       if (e.altKey && !e.ctrlKey && !e.metaKey) {
@@ -234,6 +242,22 @@ export default function App() {
       {/* 42px 一体式标题栏 */}
       <header className="app-drag flex h-[42px] shrink-0 items-center justify-between border-b border-[var(--wp-border)] bg-[var(--wp-sidebar)] px-4">
         <div className={`flex items-center gap-2 ${isMac ? 'pl-16' : ''}`}>
+          <button
+            type="button"
+            onClick={() => setSidebarCollapsed((v) => !v)}
+            title={
+              sidebarCollapsed
+                ? `展开侧栏 (${isMac ? '⌘\\' : 'Ctrl+\\'})`
+                : `收起侧栏 (${isMac ? '⌘\\' : 'Ctrl+\\'})`
+            }
+            className="app-no-drag flex h-[24px] w-[24px] items-center justify-center rounded-md text-[var(--wp-text-muted)] transition hover:bg-[var(--wp-hover)] hover:text-[var(--wp-text-strong)]"
+          >
+            {sidebarCollapsed ? (
+              <PanelLeftOpen className="h-3.5 w-3.5 text-[var(--wp-accent)]" />
+            ) : (
+              <PanelLeftClose className="h-3.5 w-3.5" />
+            )}
+          </button>
           <Droplet className="h-3.5 w-3.5 text-[var(--wp-accent)]" />
           <span className="text-[12.5px] font-medium tracking-tight text-[var(--wp-text-strong)]">
             Waterproof
@@ -296,8 +320,9 @@ export default function App() {
         </div>
       </header>
 
-      {/* 主体工作区：196px 沉降极简侧栏 + 主画布 */}
+      {/* 主体工作区：204px 沉降极简侧栏（可折叠） + 主画布 */}
       <div className="flex min-h-0 flex-1">
+        {!sidebarCollapsed && (
         <aside className="flex w-[204px] shrink-0 flex-col bg-[var(--wp-sidebar)] px-2.5 pb-2.5 pt-3">
           {/* 1. 核心工作区（高频主功能） */}
           <div className="mb-1 px-2.5 text-[10.5px] font-medium tracking-wide text-[var(--wp-text-faint)]">
@@ -538,6 +563,7 @@ export default function App() {
             </span>
           </div>
         </aside>
+        )}
 
         {/* 主功能画布：浅色主题下呈现 Arc/Craft 标志性微圆角纸感浮层 */}
         <main
@@ -657,7 +683,9 @@ export default function App() {
               dataDir={snapshot.dataDir}
               totalDocs={snapshot.documents.length}
               totalChunks={snapshot.totalChunks}
+              trashCount={snapshot.trashCount}
               updateState={updateState}
+              onRefreshSnapshot={refreshAll}
               onCheckUpdates={async () => {
                 const next = await window.waterproof.app.checkForUpdates()
                 setUpdateState(next)

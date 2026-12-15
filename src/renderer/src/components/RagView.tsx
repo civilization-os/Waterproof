@@ -6,7 +6,8 @@ import {
   ArrowDownRight,
   Send,
   X,
-  SlidersHorizontal
+  SlidersHorizontal,
+  Save
 } from 'lucide-react'
 import type { Collection, RagResultItem, RagSearchResponse } from '@core/types'
 import { MarkdownRenderer } from './MarkdownRenderer'
@@ -49,6 +50,31 @@ export const RagView: React.FC<RagViewProps> = ({
   const [activeChunkId, setActiveChunkId] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const [mcpSentNotice, setMcpSentNotice] = useState(false)
+  const [profileSavedNotice, setProfileSavedNotice] = useState(false)
+  const [profileLoaded, setProfileLoaded] = useState(false)
+
+  useEffect(() => {
+    let cancelled = false
+    window.waterproof.rag
+      .getProfile()
+      .then((prof) => {
+        if (cancelled) return
+        setBm25Weight(prof.bm25Weight)
+        setVectorWeight(prof.vectorWeight)
+        setGraphWeight(prof.graphWeight)
+        setRerankWeight(prof.rerankWeight)
+        setEnableDisambiguation(prof.enableDisambiguation)
+        setEnableGraphExpansion(prof.enableGraphExpansion)
+        setEnableRerank(prof.enableRerank)
+        setProfileLoaded(true)
+      })
+      .catch(() => {
+        if (!cancelled) setProfileLoaded(true)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   const executeSearch = async (
     q: string,
@@ -82,6 +108,7 @@ export const RagView: React.FC<RagViewProps> = ({
   }
 
   useEffect(() => {
+    if (!profileLoaded) return
     if (initialQuery) {
       setQuery(initialQuery)
       setSelectedEntityId(null)
@@ -90,21 +117,25 @@ export const RagView: React.FC<RagViewProps> = ({
       executeSearch(query, null)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [initialQuery, initialFocusNode?.id, enableDisambiguation, enableGraphExpansion, enableRerank])
+  }, [profileLoaded, initialQuery, initialFocusNode?.id, enableDisambiguation, enableGraphExpansion, enableRerank])
 
-  const isFirstMixerMount = React.useRef(true)
+  const lastMixerKeyRef = React.useRef<string | null>(null)
 
   useEffect(() => {
-    if (isFirstMixerMount.current) {
-      isFirstMixerMount.current = false
+    if (!profileLoaded) return
+    const key = `${bm25Weight}|${vectorWeight}|${graphWeight}|${rerankWeight}`
+    if (lastMixerKeyRef.current === null) {
+      lastMixerKeyRef.current = key
       return
     }
+    if (lastMixerKeyRef.current === key) return
+    lastMixerKeyRef.current = key
     const timer = setTimeout(() => {
       executeSearch(query, selectedEntityId)
     }, 180)
     return () => clearTimeout(timer)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bm25Weight, vectorWeight, graphWeight, rerankWeight])
+  }, [profileLoaded, bm25Weight, vectorWeight, graphWeight, rerankWeight])
 
   const activeItem: RagResultItem | null = useMemo(() => {
     if (!response || response.results.length === 0) return null
@@ -113,6 +144,21 @@ export const RagView: React.FC<RagViewProps> = ({
       response.results[0]
     )
   }, [response, activeChunkId])
+
+  const handleSaveAsDefaultProfile = async () => {
+    await window.waterproof.rag.updateProfile({
+      bm25Weight,
+      vectorWeight,
+      graphWeight,
+      rerankWeight,
+      enableDisambiguation,
+      enableGraphExpansion,
+      enableRerank,
+      note: 'Updated from RAG Signal Mixer UI'
+    })
+    setProfileSavedNotice(true)
+    setTimeout(() => setProfileSavedNotice(false), 2200)
+  }
 
   const handleMcpTest = async () => {
     if (!query.trim()) return
@@ -233,20 +279,30 @@ export const RagView: React.FC<RagViewProps> = ({
         {/* 轻拟物三轨混合调音台推子（可折叠，实时调控检索参数） */}
         {showMixer && (
           <div className="wp-tactile-well mt-3 rounded-xl border border-[var(--wp-border)] px-4 py-3">
-            <div className="mb-2.5 flex items-center justify-between font-mono text-[10.5px] text-[var(--wp-text-muted)]">
+            <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 font-mono text-[10.5px] text-[var(--wp-text-muted)]">
               <span>HYBRID SIGNAL MIXER · 实时权重调节</span>
-              <button
-                type="button"
-                onClick={() => {
-                  setBm25Weight(1.0)
-                  setVectorWeight(1.0)
-                  setGraphWeight(0.7)
-                  setRerankWeight(0.88)
-                }}
-                className="rounded border border-[var(--wp-border)] bg-[var(--wp-elevated)] px-2 py-0.5 text-[10.5px] text-[var(--wp-text-secondary)] transition hover:border-[var(--wp-accent)] hover:text-[var(--wp-text-strong)]"
-              >
-                复位默认推子
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBm25Weight(1.0)
+                    setVectorWeight(1.0)
+                    setGraphWeight(0.7)
+                    setRerankWeight(0.88)
+                  }}
+                  className="rounded border border-[var(--wp-border)] bg-[var(--wp-elevated)] px-2 py-0.5 text-[10.5px] text-[var(--wp-text-secondary)] transition hover:border-[var(--wp-accent)] hover:text-[var(--wp-text-strong)]"
+                >
+                  复位默认推子
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveAsDefaultProfile}
+                  className="flex items-center gap-1 rounded border border-[var(--wp-accent)]/40 bg-[var(--wp-accent-soft)] px-2.5 py-0.5 text-[10.5px] font-medium text-[var(--wp-accent-text)] transition hover:opacity-90"
+                >
+                  <Save className="h-3 w-3" />
+                  {profileSavedNotice ? '已设为默认参数 ✓' : '保存为默认检索参数'}
+                </button>
+              </div>
             </div>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
               {[

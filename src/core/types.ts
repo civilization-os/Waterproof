@@ -211,6 +211,8 @@ export type ThemePreference = 'dark' | 'light' | 'system'
 
 export type ProxyMode = 'system' | 'custom' | 'direct'
 
+export type CloseBehavior = 'tray' | 'quit'
+
 export type ModelTierId = 'auto' | 'fallback' | 'eco' | 'balanced' | 'pro'
 export type ResolvedModelTierId = 'fallback' | 'eco' | 'balanced' | 'pro'
 export type ModelRole = 'embedding' | 'rerank' | 'llm'
@@ -297,6 +299,7 @@ export interface McpServerConfig {
   modelMirror?: ModelMirror
   proxyMode?: ProxyMode
   customProxyUrl?: string
+  closeBehavior?: CloseBehavior
   enableLocalLlmDisambiguation?: boolean
   customModelPaths?: Partial<Record<ModelRole, string>>
   tools: McpToolConfig[]
@@ -330,11 +333,33 @@ export interface McpServerStatus {
   lastError?: string
 }
 
+export interface TrashCollectionItem {
+  id: string
+  kind: 'collection'
+  deletedAt: string
+  collection: Collection
+  documents: DocumentRecord[]
+  chunks: ChunkRecord[]
+}
+
+export interface TrashDocumentItem {
+  id: string
+  kind: 'document'
+  deletedAt: string
+  document: DocumentRecord
+  chunks: ChunkRecord[]
+  originCollectionName: string
+  originCollectionColor?: string
+}
+
+export type TrashItem = TrashCollectionItem | TrashDocumentItem
+
 export interface KnowledgeSnapshot {
   collections: Collection[]
   documents: DocumentRecord[]
   constellation: ConstellationGraph
   totalChunks: number
+  trashCount: number
   dataDir: string
   stdioCommandExample: string
 }
@@ -389,10 +414,20 @@ export interface WaterproofApi {
     importFolderDialog: (collectionId: string) => Promise<{ importedCount: number; chunkCount: number }>
     resetDemoData: () => Promise<KnowledgeSnapshot>
     clearAllData: () => Promise<KnowledgeSnapshot>
+    getTrash: () => Promise<TrashItem[]>
+    restoreTrashItem: (trashId: string) => Promise<{
+      restored: boolean
+      kind?: 'collection' | 'document'
+      restoredDocs: number
+    }>
+    purgeTrashItem: (trashId: string) => Promise<boolean>
+    emptyTrash: () => Promise<number>
     onChanged: (cb: () => void) => () => void
   }
   rag: {
     search: (options: RagSearchOptions) => Promise<RagSearchResponse>
+    getProfile: () => Promise<RagProfile>
+    updateProfile: (partial: Partial<RagProfile>) => Promise<RagProfile>
   }
   mcp: {
     getState: () => Promise<McpStateSnapshot>

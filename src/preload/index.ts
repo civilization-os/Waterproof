@@ -21,6 +21,10 @@ const api: WaterproofApi = {
     importFolderDialog: (collectionId) => ipcRenderer.invoke('kb:importFolderDialog', collectionId),
     resetDemoData: () => ipcRenderer.invoke('kb:resetDemoData'),
     clearAllData: () => ipcRenderer.invoke('kb:clearAllData'),
+    getTrash: () => ipcRenderer.invoke('kb:getTrash'),
+    restoreTrashItem: (trashId) => ipcRenderer.invoke('kb:restoreTrashItem', trashId),
+    purgeTrashItem: (trashId) => ipcRenderer.invoke('kb:purgeTrashItem', trashId),
+    emptyTrash: () => ipcRenderer.invoke('kb:emptyTrash'),
     onChanged: (cb) => {
       const listener = () => cb()
       ipcRenderer.on('kb:changed', listener)
@@ -28,7 +32,9 @@ const api: WaterproofApi = {
     }
   },
   rag: {
-    search: (options) => ipcRenderer.invoke('rag:search', options)
+    search: (options) => ipcRenderer.invoke('rag:search', options),
+    getProfile: () => ipcRenderer.invoke('rag:getProfile'),
+    updateProfile: (partial) => ipcRenderer.invoke('rag:updateProfile', partial)
   },
   mcp: {
     getState: () => ipcRenderer.invoke('mcp:getState'),

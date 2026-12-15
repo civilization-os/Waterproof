@@ -344,6 +344,27 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
         remarkPlugins={[remarkGfm, remarkMath]}
         rehypePlugins={[rehypeKatex, rehypeHighlight]}
         components={{
+          h1({ children, ...props }) {
+            return (
+              <h1 data-wp-heading="true" className="scroll-mt-5" {...props}>
+                {children}
+              </h1>
+            )
+          },
+          h2({ children, ...props }) {
+            return (
+              <h2 data-wp-heading="true" className="scroll-mt-5" {...props}>
+                {children}
+              </h2>
+            )
+          },
+          h3({ children, ...props }) {
+            return (
+              <h3 data-wp-heading="true" className="scroll-mt-5" {...props}>
+                {children}
+              </h3>
+            )
+          },
           a({ href, children }) {
             if (href?.startsWith('waterproof-entity://')) {
               const entity = decodeURIComponent(href.replace('waterproof-entity://', ''))

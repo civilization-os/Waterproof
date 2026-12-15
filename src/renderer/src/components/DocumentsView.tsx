@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import {
   FileText,
   FolderUp,
@@ -12,7 +12,9 @@ import {
   Code2,
   ListTree,
   Pencil,
-  Save
+  Save,
+  PanelLeftClose,
+  PanelLeftOpen
 } from 'lucide-react'
 import type { ChunkRecord, Collection, DocumentRecord } from '@core/types'
 import { MarkdownRenderer } from './MarkdownRenderer'
@@ -55,6 +57,10 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
   const [activeChunkId, setActiveChunkId] = useState<string | null>(null)
   const [readerMode, setReaderMode] = useState<ReaderMode>('read')
   const [showToc, setShowToc] = useState(true)
+  const [docListCollapsed, setDocListCollapsed] = useState(false)
+  const [activeHeadingIdx, setActiveHeadingIdx] = useState(0)
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null)
+  const paperRef = useRef<HTMLDivElement | null>(null)
   const [creatingNote, setCreatingNote] = useState(false)
   const [noteTitle, setNoteTitle] = useState('')
   const [noteContent, setNoteContent] = useState('')
@@ -117,6 +123,10 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
       return
     }
     setEditDraft(activeDoc.content)
+    setActiveHeadingIdx(0)
+    if (scrollContainerRef.current) {
+      scrollContainerRef.current.scrollTop = 0
+    }
     window.waterproof.kb.getDocChunks(activeDoc.id).then((list) => {
       if (!cancelled) {
         const sorted = [...list].sort((a, b) => a.chunkIndex - b.chunkIndex)
@@ -128,6 +138,46 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
       cancelled = true
     }
   }, [activeDoc?.id, activeDoc?.updatedAt])
+
+  const scrollToHeading = (index: number) => {
+    const container = scrollContainerRef.current
+    const paper = paperRef.current
+    if (!container || !paper) return
+    const headingEls = Array.from(
+      paper.querySelectorAll<HTMLElement>('[data-wp-heading="true"]')
+    )
+    const targetText = headings[index]?.text?.replace(/[`*_~\[\]]/g, '').trim() ?? ''
+    const el =
+      headingEls[index] ??
+      headingEls.find((node) => node.textContent?.trim() === targetText)
+    if (!el) return
+    setActiveHeadingIdx(index)
+    const containerRect = container.getBoundingClientRect()
+    const elRect = el.getBoundingClientRect()
+    const nextTop = container.scrollTop + (elRect.top - containerRect.top) - 20
+    container.scrollTo({ top: Math.max(0, nextTop), behavior: 'smooth' })
+  }
+
+  const handleReaderScroll = () => {
+    const container = scrollContainerRef.current
+    const paper = paperRef.current
+    if (!container || !paper || readerMode !== 'read') return
+    const headingEls = Array.from(
+      paper.querySelectorAll<HTMLElement>('[data-wp-heading="true"]')
+    )
+    if (headingEls.length === 0) return
+    const containerTop = container.getBoundingClientRect().top
+    let current = 0
+    for (let i = 0; i < headingEls.length; i++) {
+      const offset = headingEls[i].getBoundingClientRect().top - containerTop
+      if (offset <= 96) {
+        current = i
+      } else {
+        break
+      }
+    }
+    setActiveHeadingIdx(current)
+  }
 
   const handleSaveExistingDoc = async () => {
     if (!activeDoc || !editDraft.trim()) return
@@ -166,10 +216,11 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
 
   return (
     <div className="flex h-full min-h-0 bg-[var(--wp-canvas)]">
-      {/* 左侧书架索引抽屉 */}
+      {/* 左侧书架索引抽屉（窄屏可折叠以释放阅读空间） */}
+      {!docListCollapsed && (
       <div className="wp-tactile-well flex w-[280px] shrink-0 flex-col border-r border-[var(--wp-border)]">
         <div className="flex items-center gap-2 border-b border-[var(--wp-border)] bg-[var(--wp-elevated)] px-3 py-2.5">
-          <Search className="h-3.5 w-3.5 text-[var(--wp-text-muted)]" />
+          <Search className="h-3.5 w-3.5 shrink-0 text-[var(--wp-text-muted)]" />
           <input
             type="text"
             value={filterText}
@@ -177,6 +228,14 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
             placeholder="筛选卷宗、路径或实体..."
             className="w-full bg-transparent text-[12.5px] text-[var(--wp-text-strong)] placeholder-[var(--wp-text-faint)] outline-none"
           />
+          <button
+            type="button"
+            onClick={() => setDocListCollapsed(true)}
+            title="收起卷宗列表以专注阅读"
+            className="rounded p-0.5 text-[var(--wp-text-muted)] transition hover:bg-[var(--wp-hover)] hover:text-[var(--wp-text-strong)]"
+          >
+            <PanelLeftClose className="h-3.5 w-3.5" />
+          </button>
         </div>
 
         <div className="flex items-center justify-between border-b border-[var(--wp-border-soft)] bg-[var(--wp-sub)] px-3 py-1.5 text-[11px] text-[var(--wp-text-muted)]">
@@ -263,6 +322,7 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
           )}
         </div>
       </div>
+      )}
 
       {/* 右侧富文本阅读器（阅读视图 / 切片对照 / 源码） */}
       <div className="flex min-w-0 flex-1 flex-col">
@@ -318,6 +378,18 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
             {/* 顶部工具与模式切换栏 */}
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--wp-border)] px-6 py-2">
               <div className="flex min-w-0 items-center gap-2 text-[12px] text-[var(--wp-text-muted)]">
+                <button
+                  type="button"
+                  onClick={() => setDocListCollapsed((v) => !v)}
+                  title={docListCollapsed ? '展开卷宗列表' : '收起卷宗列表'}
+                  className="rounded p-1 text-[var(--wp-text-muted)] transition hover:bg-[var(--wp-hover)] hover:text-[var(--wp-text-strong)]"
+                >
+                  {docListCollapsed ? (
+                    <PanelLeftOpen className="h-3.5 w-3.5 text-[var(--wp-accent)]" />
+                  ) : (
+                    <PanelLeftClose className="h-3.5 w-3.5" />
+                  )}
+                </button>
                 <span>{activeCollection?.name ?? '未分类'}</span>
                 <span className="opacity-40">/</span>
                 <span className="truncate font-mono text-[var(--wp-text-secondary)]">
@@ -439,8 +511,15 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
               </div>
             ) : (
             <div className="wp-tactile-well flex min-h-0 flex-1">
-              <div className="flex-1 overflow-y-auto px-6 py-6 md:px-10">
-                <div className="wp-paper-sheet mx-auto max-w-4xl rounded-xl px-7 py-7 md:px-10 md:py-8">
+              <div
+                ref={scrollContainerRef}
+                onScroll={handleReaderScroll}
+                className="flex-1 overflow-y-auto px-6 py-6 md:px-10"
+              >
+                <div
+                  ref={paperRef}
+                  className="wp-paper-sheet mx-auto max-w-4xl rounded-xl px-7 py-7 md:px-10 md:py-8"
+                >
                   {/* 识别实体条与纸张页眉 */}
                   <div className="mb-6 flex flex-wrap items-center justify-between gap-2 border-b border-[var(--wp-border)] pb-4">
                     <div className="flex flex-wrap items-center gap-1.5">
@@ -532,25 +611,37 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
                 </div>
               </div>
 
-              {/* 右侧书签式大纲 TOC */}
+              {/* 右侧书签式大纲 TOC（可点击跳转 + 滚动位置自动高亮） */}
               {readerMode === 'read' && showToc && headings.length > 1 && (
-                <aside className="hidden w-[210px] shrink-0 overflow-y-auto border-l border-[var(--wp-border)] bg-[var(--wp-elevated)]/70 px-4 py-6 xl:block">
-                  <div className="mb-3 flex items-center gap-1.5 font-mono text-[10.5px] font-medium tracking-wider text-[var(--wp-text-faint)]">
+                <aside className="hidden w-[215px] shrink-0 overflow-y-auto border-l border-[var(--wp-border)] bg-[var(--wp-elevated)]/70 px-3.5 py-6 lg:block">
+                  <div className="mb-3 flex items-center gap-1.5 px-1 font-mono text-[10.5px] font-medium tracking-wider text-[var(--wp-text-faint)]">
                     <span className="h-1.5 w-1.5 rounded-full bg-[var(--wp-accent)]" />
                     PAGE INDEX
                   </div>
-                  <div className="space-y-1.5 border-l border-[var(--wp-border)] pl-2.5">
-                    {headings.map((h, i) => (
-                      <div
-                        key={`${h.line}-${i}`}
-                        style={{ paddingLeft: `${(h.level - 1) * 8}px` }}
-                        className="truncate text-[11.5px] text-[var(--wp-text-muted)] transition hover:text-[var(--wp-text-strong)]"
-                        title={h.text}
-                      >
-                        {h.text}
-                      </div>
-                    ))}
-                  </div>
+                  <nav aria-label="文档大纲导航" className="space-y-0.5 border-l border-[var(--wp-border)] pl-2">
+                    {headings.map((h, i) => {
+                      const isActive = activeHeadingIdx === i
+                      return (
+                        <button
+                          key={`${h.line}-${i}`}
+                          type="button"
+                          onClick={() => scrollToHeading(i)}
+                          style={{ paddingLeft: `${6 + (h.level - 1) * 9}px` }}
+                          className={`relative block w-full truncate rounded-r py-1 pr-1.5 text-left text-[11.5px] transition ${
+                            isActive
+                              ? 'bg-[var(--wp-accent-soft)] font-medium text-[var(--wp-accent-text)]'
+                              : 'text-[var(--wp-text-muted)] hover:bg-[var(--wp-hover)] hover:text-[var(--wp-text-strong)]'
+                          }`}
+                          title={h.text}
+                        >
+                          {isActive && (
+                            <span className="absolute -left-[9px] top-1.5 bottom-1.5 w-[2px] rounded-full bg-[var(--wp-accent)]" />
+                          )}
+                          {h.text}
+                        </button>
+                      )
+                    })}
+                  </nav>
                 </aside>
               )}
             </div>

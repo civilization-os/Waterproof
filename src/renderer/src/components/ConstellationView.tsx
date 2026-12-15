@@ -9,7 +9,9 @@ import {
   Shuffle,
   ZoomIn,
   ZoomOut,
-  X
+  X,
+  PanelRightClose,
+  PanelRightOpen
 } from 'lucide-react'
 import type { Collection, ConstellationGraph, ConstellationNode } from '@core/types'
 
@@ -111,6 +113,8 @@ export const ConstellationView: React.FC<ConstellationViewProps> = ({
   const containerRef = useRef<HTMLDivElement | null>(null)
 
   const [filterKind, setFilterKind] = useState<'all' | 'entity' | 'document'>('all')
+  const [selectedCluster, setSelectedCluster] = useState<string>('all')
+  const [inspectorCollapsed, setInspectorCollapsed] = useState(false)
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(
     initialSelectedNodeId ?? null
   )
@@ -122,6 +126,7 @@ export const ConstellationView: React.FC<ConstellationViewProps> = ({
   const simNodesRef = useRef<SimNode[]>([])
   const transformRef = useRef({ x: 0, y: 0, scale: 0.96 })
   const selectedIdRef = useRef<string | null>(selectedNodeId)
+  const inspectorCollapsedRef = useRef(inspectorCollapsed)
   const hoveredIdRef = useRef<string | null>(hoveredNodeId)
   const pausedRef = useRef(physicsPaused)
   const themeRef = useRef(theme)
@@ -148,6 +153,10 @@ export const ConstellationView: React.FC<ConstellationViewProps> = ({
   }, [selectedNodeId])
 
   useEffect(() => {
+    inspectorCollapsedRef.current = inspectorCollapsed
+  }, [inspectorCollapsed])
+
+  useEffect(() => {
     hoveredIdRef.current = hoveredNodeId
   }, [hoveredNodeId])
 
@@ -164,8 +173,12 @@ export const ConstellationView: React.FC<ConstellationViewProps> = ({
   }, [spreadScale])
 
   const visibleNodes = useMemo(() => {
-    return graph.nodes.filter((n) => filterKind === 'all' || n.kind === filterKind)
-  }, [graph.nodes, filterKind])
+    return graph.nodes.filter(
+      (n) =>
+        (filterKind === 'all' || n.kind === filterKind) &&
+        (selectedCluster === 'all' || n.cluster === selectedCluster)
+    )
+  }, [graph.nodes, filterKind, selectedCluster])
 
   const visibleNodeIds = useMemo(
     () => new Set(visibleNodes.map((n) => n.id)),
@@ -365,7 +378,10 @@ export const ConstellationView: React.FC<ConstellationViewProps> = ({
         ctx.fillStyle = isLight ? '#F4F3EE' : '#090A0E'
         ctx.fillRect(0, 0, width, height)
 
-        const cx = width / 2 + t.x - (selId ? 130 : 0)
+        const cx =
+          width / 2 +
+          t.x -
+          (selId && !inspectorCollapsedRef.current ? 130 : 0)
         const cy = height / 2 + t.y
 
         const bgGlow = ctx.createRadialGradient(cx, cy, 20, cx, cy, Math.max(width, height) * 0.58)
@@ -692,7 +708,10 @@ export const ConstellationView: React.FC<ConstellationViewProps> = ({
     const rect = canvasRef.current?.getBoundingClientRect()
     if (!rect) return { gx: 0, gy: 0 }
     const t = transformRef.current
-    const cx = rect.width / 2 + t.x - (selectedIdRef.current ? 130 : 0)
+    const cx =
+      rect.width / 2 +
+      t.x -
+      (selectedIdRef.current && !inspectorCollapsedRef.current ? 130 : 0)
     const cy = rect.height / 2 + t.y
     return {
       gx: (clientX - rect.left - cx) / t.scale,
@@ -833,7 +852,9 @@ export const ConstellationView: React.FC<ConstellationViewProps> = ({
           const factor = e.deltaY < 0 ? 1.12 : 0.89
           const nextScale = Math.max(0.45, Math.min(2.6, t.scale * factor))
           const ratio = nextScale / t.scale
-          const centerOffsetX = rect.width / 2 - (selectedIdRef.current ? 130 : 0)
+          const centerOffsetX =
+            rect.width / 2 -
+            (selectedIdRef.current && !inspectorCollapsedRef.current ? 130 : 0)
           const centerOffsetY = rect.height / 2
           const mouseX = e.clientX - rect.left - centerOffsetX
           const mouseY = e.clientY - rect.top - centerOffsetY
@@ -925,27 +946,89 @@ export const ConstellationView: React.FC<ConstellationViewProps> = ({
         </button>
       </div>
 
-      {/* 左下角轻量图例标尺 */}
+      {/* 左下角交互式知识集筛选图例标尺 */}
       <div
-        className="wp-tactile-card pointer-events-none absolute bottom-4 left-4 flex flex-wrap items-center gap-3 rounded-lg px-3 py-1.5 text-[11px] text-[var(--wp-text-muted)] backdrop-blur-md"
+        className="wp-tactile-card pointer-events-auto absolute bottom-4 left-4 flex max-w-[calc(100%-340px)] flex-wrap items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] text-[var(--wp-text-muted)] backdrop-blur-md"
         style={{ backgroundColor: 'var(--wp-hud)' }}
       >
-        {collections.map((c) => (
-          <span key={c.id} className="flex items-center gap-1.5">
-            <span
-              className="h-2 w-2 rounded-full"
-              style={{ backgroundColor: c.color }}
-            />
-            {c.name}
-          </span>
-        ))}
-        <span className="font-mono text-[10.5px] text-[var(--wp-text-faint)]">
-          · 节点弹性牵引 / 空白点击取消聚光 / 滚轮缩放
+        <button
+          type="button"
+          onClick={() => setSelectedCluster('all')}
+          className={`rounded px-1.5 py-0.5 transition ${
+            selectedCluster === 'all'
+              ? 'bg-[var(--wp-active)] font-medium text-[var(--wp-text-strong)]'
+              : 'hover:bg-[var(--wp-hover)] hover:text-[var(--wp-text-strong)]'
+          }`}
+        >
+          全星域
+        </button>
+        {collections.map((c) => {
+          const active = selectedCluster === c.id
+          return (
+            <button
+              key={c.id}
+              type="button"
+              onClick={() => setSelectedCluster((prev) => (prev === c.id ? 'all' : c.id))}
+              title={`点击仅查看「${c.name}」星图簇`}
+              className={`flex items-center gap-1.5 rounded px-1.5 py-0.5 transition ${
+                active
+                  ? 'bg-[var(--wp-active)] font-medium text-[var(--wp-text-strong)] ring-1 ring-[var(--wp-accent)]/40'
+                  : 'hover:bg-[var(--wp-hover)] hover:text-[var(--wp-text-strong)]'
+              }`}
+            >
+              <span
+                className="h-2 w-2 rounded-full"
+                style={{ backgroundColor: c.color }}
+              />
+              {c.name}
+            </button>
+          )
+        })}
+        <span className="px-1 font-mono text-[10.5px] text-[var(--wp-text-faint)]">
+          · 点击知识集筛选 / 滚轮缩放
         </span>
       </div>
 
-      {/* 右侧实体星图检视抽屉 */}
-      {selectedNode && (
+      {/* 右侧实体星图检视抽屉（支持折叠释放画布） */}
+      {selectedNode && inspectorCollapsed && (
+        <div
+          className="wp-tactile-card absolute right-4 top-4 flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-[12px] backdrop-blur-xl"
+          style={{ backgroundColor: 'var(--wp-hud)' }}
+        >
+          <span
+            className="h-2 w-2 rounded-full"
+            style={{
+              backgroundColor: getClusterColor(
+                selectedNode.cluster,
+                selectedNode.kind,
+                theme
+              )
+            }}
+          />
+          <span className="max-w-[140px] truncate font-medium text-[var(--wp-text-strong)]">
+            {selectedNode.label}
+          </span>
+          <button
+            type="button"
+            onClick={() => setInspectorCollapsed(false)}
+            title="展开节点检视抽屉"
+            className="flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-[var(--wp-accent-text)] transition hover:bg-[var(--wp-accent-soft)]"
+          >
+            <PanelRightOpen className="h-3.5 w-3.5" />
+            <span>检视</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setSelectedNodeId(null)}
+            title="退出聚光聚焦"
+            className="rounded p-0.5 text-[var(--wp-text-muted)] transition hover:bg-[var(--wp-hover)] hover:text-[var(--wp-text-strong)]"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
+      {selectedNode && !inspectorCollapsed && (
         <div
           className="wp-tactile-card absolute bottom-4 right-4 top-4 flex w-[290px] flex-col rounded-xl p-4 backdrop-blur-xl"
           style={{ backgroundColor: 'var(--wp-hud)' }}
@@ -965,13 +1048,24 @@ export const ConstellationView: React.FC<ConstellationViewProps> = ({
                 />
                 <span>{selectedNode.kind === 'entity' ? '核心概念实体' : '本地知识文档'}</span>
               </div>
-              <button
-                onClick={() => setSelectedNodeId(null)}
-                title="退出聚光聚焦，浏览全图"
-                className="rounded p-1 text-[var(--wp-text-muted)] transition hover:bg-[var(--wp-hover)] hover:text-[var(--wp-text-strong)]"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
+              <div className="flex items-center gap-0.5">
+                <button
+                  type="button"
+                  onClick={() => setInspectorCollapsed(true)}
+                  title="折叠右侧抽屉以查看完整星图"
+                  className="rounded p-1 text-[var(--wp-text-muted)] transition hover:bg-[var(--wp-hover)] hover:text-[var(--wp-text-strong)]"
+                >
+                  <PanelRightClose className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedNodeId(null)}
+                  title="退出聚光聚焦，浏览全图"
+                  className="rounded p-1 text-[var(--wp-text-muted)] transition hover:bg-[var(--wp-hover)] hover:text-[var(--wp-text-strong)]"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
             </div>
             <div className="mt-1.5 text-[15px] font-semibold text-[var(--wp-text-strong)]">
               {selectedNode.label}

@@ -9,7 +9,8 @@ import {
   McpCallLog,
   McpServerConfig,
   McpToolName,
-  RagProfile
+  RagProfile,
+  TrashItem
 } from './types'
 import { chunkDocument, extractEntitiesAndTags } from './chunker'
 import { buildConstellationGraph } from './constellation'
@@ -28,6 +29,7 @@ export interface PersistedState {
   mcpConfig: McpServerConfig
   mcpLogs: McpCallLog[]
   ragProfile?: RagProfile
+  trash?: TrashItem[]
 }
 
 export interface UpsertDocumentInput {
@@ -74,7 +76,8 @@ export class KnowledgeStore {
           chunks: parsed.chunks ?? [],
           mcpConfig: this.mergeMcpConfig(parsed.mcpConfig),
           mcpLogs: parsed.mcpLogs ?? [],
-          ragProfile: { ...DEFAULT_RAG_PROFILE, ...(parsed.ragProfile ?? {}) }
+          ragProfile: { ...DEFAULT_RAG_PROFILE, ...(parsed.ragProfile ?? {}) },
+          trash: parsed.trash ?? []
         }
       } catch {
         this.state = this.createEmptyState()
@@ -113,7 +116,8 @@ export class KnowledgeStore {
       chunks: [],
       mcpConfig: structuredClone(DEFAULT_MCP_CONFIG),
       mcpLogs: [],
-      ragProfile: structuredClone(DEFAULT_RAG_PROFILE)
+      ragProfile: structuredClone(DEFAULT_RAG_PROFILE),
+      trash: []
     }
   }
 
@@ -193,7 +197,8 @@ export class KnowledgeStore {
       chunks: parsed.chunks ?? [],
       mcpConfig: this.mergeMcpConfig(parsed.mcpConfig),
       mcpLogs: parsed.mcpLogs ?? [],
-      ragProfile: { ...DEFAULT_RAG_PROFILE, ...(parsed.ragProfile ?? {}) }
+      ragProfile: { ...DEFAULT_RAG_PROFILE, ...(parsed.ragProfile ?? {}) },
+      trash: parsed.trash ?? []
     }
     this.rebuildGraph()
   }
@@ -243,16 +248,27 @@ export class KnowledgeStore {
     deletedDocs: number
     deletedChunks: number
   } {
-    const exists = this.state.collections.some((c) => c.id === collectionId)
-    if (!exists) {
+    const targetCol = this.state.collections.find((c) => c.id === collectionId)
+    if (!targetCol) {
       return { deleted: false, deletedDocs: 0, deletedChunks: 0 }
     }
 
-    const removedDocIds = new Set(
-      this.state.documents.filter((d) => d.collectionId === collectionId).map((d) => d.id)
+    const removedDocs = this.state.documents.filter((d) => d.collectionId === collectionId)
+    const removedDocIds = new Set(removedDocs.map((d) => d.id))
+    const removedChunks = this.state.chunks.filter(
+      (c) => c.collectionId === collectionId || removedDocIds.has(c.docId)
     )
-    const beforeDocs = this.state.documents.length
-    const beforeChunks = this.state.chunks.length
+
+    // 将被删除的知识集连同其下文档与切片归档到废纸篓，支持后续还原或彻底清理
+    const trashEntry: TrashItem = {
+      id: `trash-col-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      kind: 'collection',
+      deletedAt: new Date().toISOString(),
+      collection: structuredClone(targetCol),
+      documents: structuredClone(removedDocs),
+      chunks: structuredClone(removedChunks)
+    }
+    this.state.trash = [trashEntry, ...(this.state.trash ?? [])]
 
     this.state.collections = this.state.collections.filter((c) => c.id !== collectionId)
     this.state.documents = this.state.documents.filter((d) => d.collectionId !== collectionId)
@@ -260,12 +276,13 @@ export class KnowledgeStore {
       (c) => c.collectionId !== collectionId && !removedDocIds.has(c.docId)
     )
 
-    const deletedDocs = beforeDocs - this.state.documents.length
-    const deletedChunks = beforeChunks - this.state.chunks.length
-
     this.rebuildGraph()
     this.save()
-    return { deleted: true, deletedDocs, deletedChunks }
+    return {
+      deleted: true,
+      deletedDocs: removedDocs.length,
+      deletedChunks: removedChunks.length
+    }
   }
 
   public getDocuments(collectionId?: string): DocumentRecord[] {
@@ -456,15 +473,124 @@ export class KnowledgeStore {
   }
 
   public deleteDocument(docId: string): boolean {
-    const before = this.state.documents.length
+    const targetDoc = this.state.documents.find((d) => d.id === docId)
+    if (!targetDoc) return false
+
+    const removedChunks = this.state.chunks.filter((c) => c.docId === docId)
+    const originCol = this.state.collections.find((c) => c.id === targetDoc.collectionId)
+    const trashEntry: TrashItem = {
+      id: `trash-doc-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      kind: 'document',
+      deletedAt: new Date().toISOString(),
+      document: structuredClone(targetDoc),
+      chunks: structuredClone(removedChunks),
+      originCollectionName: originCol?.name ?? '未分类知识集',
+      originCollectionColor: originCol?.color
+    }
+    this.state.trash = [trashEntry, ...(this.state.trash ?? [])]
+
     this.state.documents = this.state.documents.filter((d) => d.id !== docId)
     this.state.chunks = this.state.chunks.filter((c) => c.docId !== docId)
-    if (this.state.documents.length !== before) {
-      this.rebuildGraph()
-      this.save()
-      return true
+    this.rebuildGraph()
+    this.save()
+    return true
+  }
+
+  public getTrash(): TrashItem[] {
+    return this.state.trash ?? []
+  }
+
+  public restoreTrashItem(trashId: string): {
+    restored: boolean
+    kind?: 'collection' | 'document'
+    restoredDocs: number
+  } {
+    const list = this.state.trash ?? []
+    const item = list.find((t) => t.id === trashId)
+    if (!item) {
+      return { restored: false, restoredDocs: 0 }
     }
-    return false
+
+    let restoredDocs = 0
+
+    if (item.kind === 'collection') {
+      const colExists = this.state.collections.some((c) => c.id === item.collection.id)
+      if (!colExists) {
+        this.state.collections.push(structuredClone(item.collection))
+      }
+
+      const existingDocIds = new Set(this.state.documents.map((d) => d.id))
+      const existingChunkIds = new Set(this.state.chunks.map((c) => c.id))
+      for (const doc of item.documents) {
+        if (!existingDocIds.has(doc.id)) {
+          this.state.documents.push(structuredClone(doc))
+          existingDocIds.add(doc.id)
+          restoredDocs++
+        }
+      }
+      for (const chunk of item.chunks) {
+        if (!existingChunkIds.has(chunk.id)) {
+          this.state.chunks.push(structuredClone(chunk))
+          existingChunkIds.add(chunk.id)
+        }
+      }
+    } else {
+      let targetColId = item.document.collectionId
+      const hasParentCol = this.state.collections.some((c) => c.id === targetColId)
+      if (!hasParentCol) {
+        const sameNameCol = this.state.collections.find(
+          (c) => c.name.toLowerCase() === item.originCollectionName.toLowerCase()
+        )
+        if (sameNameCol) {
+          targetColId = sameNameCol.id
+        } else {
+          this.state.collections.push({
+            id: targetColId,
+            name: item.originCollectionName || '已恢复的知识集',
+            description: '从废纸篓恢复文档时自动重建所属知识集',
+            color: item.originCollectionColor ?? '#7C8CFF',
+            mcpExposed: true,
+            createdAt: new Date().toISOString()
+          })
+        }
+      }
+
+      const restoredDoc: DocumentRecord = {
+        ...structuredClone(item.document),
+        collectionId: targetColId,
+        updatedAt: new Date().toISOString()
+      }
+      // 避免与已有同 ID 文档冲突
+      this.state.documents = this.state.documents.filter((d) => d.id !== restoredDoc.id)
+      this.state.chunks = this.state.chunks.filter((c) => c.docId !== restoredDoc.id)
+      this.state.documents.push(restoredDoc)
+      this.state.chunks.push(
+        ...item.chunks.map((c) => ({ ...structuredClone(c), collectionId: targetColId }))
+      )
+      restoredDocs = 1
+    }
+
+    this.state.trash = list.filter((t) => t.id !== trashId)
+    this.rebuildGraph()
+    this.save()
+    return { restored: true, kind: item.kind, restoredDocs }
+  }
+
+  public purgeTrashItem(trashId: string): boolean {
+    const list = this.state.trash ?? []
+    const next = list.filter((t) => t.id !== trashId)
+    if (next.length === list.length) return false
+    this.state.trash = next
+    this.save()
+    return true
+  }
+
+  public emptyTrash(): number {
+    const count = (this.state.trash ?? []).length
+    if (count === 0) return 0
+    this.state.trash = []
+    this.save()
+    return count
   }
 
   public importLocalFiles(
