@@ -91,4 +91,65 @@ describe('Waterproof 标准 MCP HTTP 服务端', () => {
     await transport.close()
     await client.close()
   })
+
+  it('支持通过 manage_collection 删除公开知识集并级联清理文档与切片，同时拦截删除隐私知识集', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'waterproof-mcp-col-del-'))
+    tempDirs.push(dir)
+
+    const store = new KnowledgeStore(dir, { seedIfEmpty: true })
+    store.toggleMcpTool('manage_collection', true)
+    store.toggleMcpTool('upsert_memory_note', true)
+    const port = 35500 + Math.floor(Math.random() * 1000)
+    store.updateMcpConfig({ port, host: '127.0.0.1', enabled: true })
+
+    const mcpHttp = new WaterproofMcpHttpServer(store)
+    runningServers.push(mcpHttp)
+    const status = await mcpHttp.start()
+
+    const client = new Client(
+      { name: 'vitest-col-del', version: '1.0.0' },
+      { capabilities: {} }
+    )
+    const transport = new StreamableHTTPClientTransport(new URL(status.url))
+    await client.connect(transport)
+
+    // 1. 创建公开知识集并写入笔记
+    const createRes = await client.callTool({
+      name: 'manage_collection',
+      arguments: { action: 'create', name: '临时演练知识集', description: '待删除' }
+    })
+    const created = JSON.parse((createRes.content as Array<{ text: string }>)[0].text)
+    await client.callTool({
+      name: 'upsert_memory_note',
+      arguments: {
+        collection_id: created.id,
+        path: 'temp/note.md',
+        content: '# Temp\n[[TempEntity]]'
+      }
+    })
+    expect(store.getDocuments(created.id).length).toBe(1)
+
+    // 2. 删除该公开知识集并确认级联清理
+    const delRes = await client.callTool({
+      name: 'manage_collection',
+      arguments: { action: 'delete', collection_id: created.id }
+    })
+    const delJson = JSON.parse((delRes.content as Array<{ text: string }>)[0].text)
+    expect(delJson.deleted).toBe(true)
+    expect(delJson.deletedDocs).toBe(1)
+    expect(delJson.deletedChunks).toBeGreaterThanOrEqual(1)
+    expect(store.getCollections().some((c) => c.id === created.id)).toBe(false)
+    expect(store.getDocuments(created.id).length).toBe(0)
+
+    // 3. 禁止通过 MCP 删除隐私知识集
+    const privRes = await client.callTool({
+      name: 'manage_collection',
+      arguments: { action: 'delete', collection_id: 'col-private' }
+    })
+    expect(privRes.isError).toBe(true)
+    expect(store.getCollections().some((c) => c.id === 'col-private')).toBe(true)
+
+    await transport.close()
+    await client.close()
+  })
 })

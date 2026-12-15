@@ -557,15 +557,20 @@ export function createWaterproofMcpServer(options: McpFactoryOptions): McpServer
     }
   )
 
-  // 7. manage_collection — 创建或查询开放知识集
+  // 7. manage_collection — 创建、查询或删除开放知识集
   server.registerTool(
     'manage_collection',
     {
       title: '管理知识集',
-      description: '供 AI 创建新的公开知识集以分类归档导入内容，或列出知识集元信息（禁止通过 MCP 私自开放隐私知识集）。',
+      description:
+        '供 AI 创建、查询或删除对 MCP 开放的知识集（禁止通过 MCP 读取、开放或删除隐私知识集）。',
       inputSchema: {
-        action: z.enum(['create', 'list']).describe('操作类型：create 或 list'),
-        name: z.string().optional().describe('新建知识集名称（action=create 时必填）'),
+        action: z.enum(['create', 'list', 'delete']).describe('操作类型：create、list 或 delete'),
+        collection_id: z
+          .string()
+          .optional()
+          .describe('目标知识集 ID（action=delete 时优先按此字段匹配）'),
+        name: z.string().optional().describe('知识集名称（create 时必填，delete 时可按名称匹配）'),
         description: z.string().optional().describe('知识集描述')
       }
     },
@@ -590,6 +595,42 @@ export function createWaterproofMcpServer(options: McpFactoryOptions): McpServer
         const latency = Math.max(1, Math.round(performance.now() - t0))
         recordLog('manage_collection', args, { count: list.length }, latency, 'ok', `${list.length} collections`)
         return { content: [{ type: 'text', text: JSON.stringify(list, null, 2) }] }
+      }
+
+      if (args.action === 'delete') {
+        const target = store.getCollections().find((c) => {
+          if (args.collection_id?.trim()) return c.id === args.collection_id.trim()
+          if (args.name?.trim()) return c.name.toLowerCase() === args.name.trim().toLowerCase()
+          return false
+        })
+        if (!target) {
+          const msg = `Collection not found: ${args.collection_id || args.name || '(missing id/name)'}`
+          recordLog('manage_collection', args, { error: msg }, 1, 'error', 'Not found')
+          return { isError: true, content: [{ type: 'text', text: msg }] }
+        }
+        if (!target.mcpExposed) {
+          const msg = `Access denied: cannot delete private collection "${target.name}" via MCP.`
+          recordLog('manage_collection', args, { error: msg }, 1, 'error', 'Private collection')
+          return { isError: true, content: [{ type: 'text', text: msg }] }
+        }
+        const res = store.deleteCollection(target.id)
+        const latency = Math.max(1, Math.round(performance.now() - t0))
+        recordLog(
+          'manage_collection',
+          args,
+          { id: target.id, name: target.name, ...res },
+          latency,
+          'ok',
+          `Deleted ${target.name} (${res.deletedDocs} docs)`
+        )
+        return {
+          content: [
+            {
+              type: 'text',
+              text: JSON.stringify({ id: target.id, name: target.name, ...res }, null, 2)
+            }
+          ]
+        }
       }
 
       if (!args.name?.trim()) {

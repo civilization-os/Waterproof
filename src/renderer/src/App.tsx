@@ -12,7 +12,8 @@ import {
   Search,
   Sun,
   Moon,
-  Cpu
+  Cpu,
+  Trash2
 } from 'lucide-react'
 import type {
   AppUpdateState,
@@ -47,6 +48,7 @@ export default function App() {
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [creatingCollection, setCreatingCollection] = useState(false)
   const [newColName, setNewColName] = useState('')
+  const [confirmDeleteColId, setConfirmDeleteColId] = useState<string | null>(null)
   const [themePref, setThemePref] = useState<ThemePreference>('dark')
   const [resolvedTheme, setResolvedTheme] = useState<'dark' | 'light'>('dark')
   const [engineStatus, setEngineStatus] = useState<LlamaEngineStatus | null>(null)
@@ -143,6 +145,12 @@ export default function App() {
 
   const isMac = window.waterproof.app.platform === 'darwin'
 
+  useEffect(() => {
+    if (!confirmDeleteColId) return
+    const timer = setTimeout(() => setConfirmDeleteColId(null), 4500)
+    return () => clearTimeout(timer)
+  }, [confirmDeleteColId])
+
   const handleCreateCollection = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!newColName.trim()) return
@@ -151,6 +159,19 @@ export default function App() {
     setCreatingCollection(false)
     setSelectedCollectionId(created.id)
     await refreshAll()
+  }
+
+  const handleDeleteCollection = async (colId: string) => {
+    await window.waterproof.kb.deleteCollection(colId)
+    setConfirmDeleteColId(null)
+    if (selectedCollectionId === colId) {
+      setSelectedCollectionId(null)
+    }
+    const nextSnap = await window.waterproof.kb.getSnapshot()
+    setSnapshot(nextSnap)
+    if (selectedDocId && !nextSnap.documents.some((d) => d.id === selectedDocId)) {
+      setSelectedDocId(nextSnap.documents[0]?.id ?? null)
+    }
   }
 
   if (!snapshot || !mcpState) {
@@ -408,20 +429,57 @@ export default function App() {
                 (d) => d.collectionId === col.id
               ).length
               const active = selectedCollectionId === col.id && activeTab === 'documents'
+              const isConfirming = confirmDeleteColId === col.id
+
+              if (isConfirming) {
+                return (
+                  <div
+                    key={col.id}
+                    className="rounded-md border border-rose-500/40 bg-rose-500/10 p-2 text-[11.5px]"
+                  >
+                    <div className="truncate font-medium text-[var(--wp-text-strong)]">
+                      删除「{col.name}」?
+                    </div>
+                    <div className="mt-0.5 text-[10.5px] text-[var(--wp-text-muted)] tabular-nums">
+                      将同步清理其下 {count} 篇文档与索引
+                    </div>
+                    <div className="mt-1.5 flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteCollection(col.id)}
+                        className="flex-1 rounded bg-rose-600 px-2 py-0.5 text-[11px] font-medium text-white transition hover:bg-rose-500"
+                      >
+                        确认删除
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteColId(null)}
+                        className="rounded border border-[var(--wp-border)] bg-[var(--wp-elevated)] px-2 py-0.5 text-[11px] text-[var(--wp-text-muted)] transition hover:text-[var(--wp-text-strong)]"
+                      >
+                        取消
+                      </button>
+                    </div>
+                  </div>
+                )
+              }
+
               return (
-                <button
+                <div
                   key={col.id}
-                  onClick={() => {
-                    setSelectedCollectionId(col.id)
-                    setActiveTab('documents')
-                  }}
-                  className={`relative flex w-full items-center justify-between overflow-hidden rounded-md border px-2.5 py-1.5 text-[12px] transition ${
+                  className={`group relative flex w-full items-center justify-between overflow-hidden rounded-md border px-2 py-1.5 text-[12px] transition ${
                     active
                       ? 'border-[var(--wp-border-strong)] bg-[var(--wp-elevated)] font-medium text-[var(--wp-text-strong)] shadow-2xs'
                       : 'border-transparent text-[var(--wp-text-muted)] hover:bg-[var(--wp-hover)] hover:text-[var(--wp-text)]'
                   }`}
                 >
-                  <span className="flex min-w-0 items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedCollectionId(col.id)
+                      setActiveTab('documents')
+                    }}
+                    className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                  >
                     <span
                       className="h-3.5 w-[3px] shrink-0 rounded-full"
                       style={{ backgroundColor: col.color }}
@@ -431,12 +489,22 @@ export default function App() {
                       style={{ color: col.color }}
                     />
                     <span className="truncate">{col.name}</span>
-                  </span>
-                  <span className="flex shrink-0 items-center gap-1 font-mono text-[10px] text-[var(--wp-text-faint)] tabular-nums">
+                  </button>
+
+                  <div className="ml-1 flex shrink-0 items-center gap-1 font-mono text-[10px] text-[var(--wp-text-faint)] tabular-nums">
                     {!col.mcpExposed && <Lock className="h-2.5 w-2.5" />}
                     <span className="rounded bg-[var(--wp-hover)] px-1.5 py-0.5">{count}</span>
-                  </span>
-                </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteColId(col.id)}
+                      title={`删除知识集「${col.name}」`}
+                      aria-label={`删除知识集 ${col.name}`}
+                      className="rounded p-0.5 text-[var(--wp-text-muted)] opacity-0 transition hover:bg-rose-500/15 hover:text-rose-500 group-hover:opacity-100 focus-visible:opacity-100"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                    </button>
+                  </div>
+                </div>
               )
             })}
           </div>

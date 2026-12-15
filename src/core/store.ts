@@ -238,6 +238,36 @@ export class KnowledgeStore {
     return col
   }
 
+  public deleteCollection(collectionId: string): {
+    deleted: boolean
+    deletedDocs: number
+    deletedChunks: number
+  } {
+    const exists = this.state.collections.some((c) => c.id === collectionId)
+    if (!exists) {
+      return { deleted: false, deletedDocs: 0, deletedChunks: 0 }
+    }
+
+    const removedDocIds = new Set(
+      this.state.documents.filter((d) => d.collectionId === collectionId).map((d) => d.id)
+    )
+    const beforeDocs = this.state.documents.length
+    const beforeChunks = this.state.chunks.length
+
+    this.state.collections = this.state.collections.filter((c) => c.id !== collectionId)
+    this.state.documents = this.state.documents.filter((d) => d.collectionId !== collectionId)
+    this.state.chunks = this.state.chunks.filter(
+      (c) => c.collectionId !== collectionId && !removedDocIds.has(c.docId)
+    )
+
+    const deletedDocs = beforeDocs - this.state.documents.length
+    const deletedChunks = beforeChunks - this.state.chunks.length
+
+    this.rebuildGraph()
+    this.save()
+    return { deleted: true, deletedDocs, deletedChunks }
+  }
+
   public getDocuments(collectionId?: string): DocumentRecord[] {
     if (!collectionId) return this.state.documents
     return this.state.documents.filter((d) => d.collectionId === collectionId)

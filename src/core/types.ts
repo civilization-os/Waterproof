@@ -365,6 +365,9 @@ export interface WaterproofApi {
     getSnapshot: () => Promise<KnowledgeSnapshot>
     getDocChunks: (docId: string) => Promise<ChunkRecord[]>
     createCollection: (name: string, description?: string, mcpExposed?: boolean) => Promise<Collection>
+    deleteCollection: (
+      collectionId: string
+    ) => Promise<{ deleted: boolean; deletedDocs: number; deletedChunks: number }>
     toggleCollectionMcp: (collectionId: string, exposed: boolean) => Promise<Collection[]>
     upsertDocument: (input: {
       id?: string

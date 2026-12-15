@@ -11,6 +11,8 @@ const api: WaterproofApi = {
     getDocChunks: (docId) => ipcRenderer.invoke('kb:getDocChunks', docId),
     createCollection: (name, description, mcpExposed) =>
       ipcRenderer.invoke('kb:createCollection', name, description, mcpExposed),
+    deleteCollection: (collectionId) =>
+      ipcRenderer.invoke('kb:deleteCollection', collectionId),
     toggleCollectionMcp: (collectionId, exposed) =>
       ipcRenderer.invoke('kb:toggleCollectionMcp', collectionId, exposed),
     upsertDocument: (input) => ipcRenderer.invoke('kb:upsertDocument', input),

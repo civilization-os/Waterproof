@@ -215,6 +215,10 @@ function registerIpcHandlers() {
       store.createCollection(name, description, mcpExposed)
   )
 
+  ipcMain.handle('kb:deleteCollection', (_e, collectionId: string) =>
+    store.deleteCollection(collectionId)
+  )
+
   ipcMain.handle('kb:toggleCollectionMcp', (_e, collectionId: string, exposed: boolean) =>
     store.setCollectionMcpExposed(collectionId, exposed)
   )
