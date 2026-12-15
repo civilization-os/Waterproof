@@ -9,9 +9,16 @@ import {
   RefreshCw,
   Download,
   ExternalLink,
-  ArrowUpCircle
+  ArrowUpCircle,
+  Globe,
+  Wifi
 } from 'lucide-react'
-import type { AppUpdateState, McpServerConfig, ThemePreference } from '@core/types'
+import type {
+  AppUpdateState,
+  McpServerConfig,
+  ProxyMode,
+  ThemePreference
+} from '@core/types'
 import { InlineConfirmButton } from './InlineConfirmButton'
 
 interface SettingsViewProps {
@@ -48,6 +55,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onClearAllData
 }) => {
   const [port, setPort] = useState(String(config.port))
+  const [proxyMode, setProxyMode] = useState<ProxyMode>(config.proxyMode ?? 'system')
+  const [customProxyUrl, setCustomProxyUrl] = useState(config.customProxyUrl ?? '')
+  const [testingProxy, setTestingProxy] = useState(false)
+  const [proxyTestResult, setProxyTestResult] = useState<{
+    ok: boolean
+    resolvedProxy: string
+    latencyMs: number
+    message: string
+  } | null>(null)
   const [extEmbedUrl, setExtEmbedUrl] = useState(config.externalEmbeddingUrl ?? '')
   const [extEmbedModel, setExtEmbedModel] = useState(config.externalEmbeddingModel ?? '')
   const [extRerankUrl, setExtRerankUrl] = useState(config.externalRerankUrl ?? '')
@@ -60,6 +76,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     const numPort = Math.max(1024, Math.min(65535, Number(port) || 3344))
     await onSaveConfig({
       port: numPort,
+      proxyMode,
+      customProxyUrl: customProxyUrl.trim() || undefined,
       externalEmbeddingUrl: extEmbedUrl.trim() || undefined,
       externalEmbeddingModel: extEmbedModel.trim() || undefined,
       externalRerankUrl: extRerankUrl.trim() || undefined,
@@ -67,6 +85,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     })
     setSavedNotice(true)
     setTimeout(() => setSavedNotice(false), 1800)
+  }
+
+  const handleTestProxy = async () => {
+    setTestingProxy(true)
+    try {
+      await onSaveConfig({
+        proxyMode,
+        customProxyUrl: customProxyUrl.trim() || undefined
+      })
+      const res = await window.waterproof.app.testNetworkProxy()
+      setProxyTestResult(res)
+    } finally {
+      setTestingProxy(false)
+    }
   }
 
   return (
@@ -270,6 +302,123 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-5">
+          {/* 网络与代理设置（模型下载与 GitHub Release 检查更新共用） */}
+          <div className="wp-tactile-card space-y-3 rounded-xl px-6 py-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Globe className="h-4 w-4 text-[var(--wp-accent)]" />
+                <div>
+                  <div className="text-[13px] font-medium text-[var(--wp-text-strong)]">
+                    网络与下载代理设置
+                  </div>
+                  <div className="text-[11.5px] text-[var(--wp-text-muted)]">
+                    作用于本地 GGUF 模型权重下载与 GitHub Release 检查更新
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={testingProxy}
+                onClick={handleTestProxy}
+                className="flex items-center gap-1.5 rounded-md border border-[var(--wp-border-strong)] bg-[var(--wp-elevated)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--wp-text-strong)] transition hover:border-[var(--wp-accent)] disabled:opacity-50"
+              >
+                <Wifi className={`h-3 w-3 ${testingProxy ? 'animate-pulse text-[var(--wp-accent)]' : ''}`} />
+                {testingProxy ? '探测中...' : '测试网络连通'}
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+              {(
+                [
+                  {
+                    key: 'system',
+                    label: '跟随系统代理',
+                    desc: '自动继承 Windows / 浏览器代理'
+                  },
+                  {
+                    key: 'custom',
+                    label: '自定义代理',
+                    desc: '指定 HTTP / SOCKS5 代理地址'
+                  },
+                  {
+                    key: 'direct',
+                    label: '直连网络',
+                    desc: '忽略系统代理直接发起连接'
+                  }
+                ] as const
+              ).map((opt) => {
+                const active = proxyMode === opt.key
+                return (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    onClick={async () => {
+                      setProxyMode(opt.key)
+                      await onSaveConfig({
+                        proxyMode: opt.key,
+                        customProxyUrl: customProxyUrl.trim() || undefined
+                      })
+                    }}
+                    className={`flex flex-col items-start gap-1 rounded-lg border p-2.5 text-left transition ${
+                      active
+                        ? 'border-[var(--wp-accent)] bg-[var(--wp-accent-soft)] text-[var(--wp-text-strong)] ring-1 ring-[var(--wp-accent)]/30'
+                        : 'border-[var(--wp-border)] bg-[var(--wp-sub)] text-[var(--wp-text-secondary)] hover:border-[var(--wp-border-strong)]'
+                    }`}
+                  >
+                    <div className="flex w-full items-center justify-between text-[12px] font-medium">
+                      <span>{opt.label}</span>
+                      <span
+                        className={`h-2 w-2 rounded-full ${
+                          active ? 'wp-led-online' : 'bg-[var(--wp-border-strong)]'
+                        }`}
+                      />
+                    </div>
+                    <div className="text-[11px] text-[var(--wp-text-muted)]">{opt.desc}</div>
+                  </button>
+                )
+              })}
+            </div>
+
+            {proxyMode === 'custom' && (
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <input
+                  type="text"
+                  value={customProxyUrl}
+                  onChange={(e) => setCustomProxyUrl(e.target.value)}
+                  placeholder="http://127.0.0.1:7897 或 socks5://127.0.0.1:7890"
+                  className="min-w-[240px] flex-1 rounded-md border border-[var(--wp-border-strong)] bg-[var(--wp-sub)] px-3 py-1.5 font-mono text-[12px] text-[var(--wp-text-strong)] placeholder-[var(--wp-text-faint)] outline-none focus:border-[var(--wp-accent)]"
+                />
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await onSaveConfig({
+                      proxyMode: 'custom',
+                      customProxyUrl: customProxyUrl.trim() || undefined
+                    })
+                    setSavedNotice(true)
+                    setTimeout(() => setSavedNotice(false), 1800)
+                  }}
+                  className="rounded-md border border-[var(--wp-border-strong)] bg-[var(--wp-elevated)] px-3 py-1.5 text-[11.5px] font-medium text-[var(--wp-text-strong)] transition hover:border-[var(--wp-accent)]"
+                >
+                  应用代理
+                </button>
+              </div>
+            )}
+
+            {proxyTestResult && (
+              <div
+                className={`rounded-md border px-3 py-2 font-mono text-[11px] ${
+                  proxyTestResult.ok
+                    ? 'border-[var(--wp-emerald)]/30 bg-[var(--wp-emerald-soft)] text-[var(--wp-emerald-text)]'
+                    : 'border-rose-500/30 bg-rose-500/10 text-rose-400'
+                }`}
+              >
+                <div>解析路由: {proxyTestResult.resolvedProxy}</div>
+                <div className="mt-0.5">{proxyTestResult.message}</div>
+              </div>
+            )}
+          </div>
+
           <div className="wp-tactile-card space-y-3 rounded-xl px-6 py-5">
             <div className="text-[13px] font-medium text-[var(--wp-text-strong)]">
               MCP HTTP 监听端口

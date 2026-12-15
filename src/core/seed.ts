@@ -57,6 +57,7 @@ export const DEFAULT_MCP_CONFIG: McpServerConfig = {
   theme: 'dark',
   modelTier: 'auto',
   modelMirror: 'hf-mirror',
+  proxyMode: 'system',
   enableLocalLlmDisambiguation: true,
   tools: [
     {

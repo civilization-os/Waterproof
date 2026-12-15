@@ -96,4 +96,45 @@ describe('Waterproof 本地知识库与高级 RAG 引擎', () => {
 
     expect(rateRes.results[0].chunk.docId).toBe('doc-api-gateway')
   })
+
+  it('会合并纯标题空壳前置小节，并通过 minScore 与 maxChunksPerDoc 过滤低相关垃圾片段', async () => {
+    const store = makeTempStore()
+    const { documents } = await store.batchUpsertDocumentsAsync([
+      {
+        collectionId: 'col-auth',
+        path: 'notes/heading-only-test.md',
+        title: 'heading-only-test.md',
+        content: '# 孤立大标题\n\n## 第一节\n真正有意义的正文内容，讲解 Refresh Token 的无感续期。'
+      }
+    ])
+
+    const chunks = store.getChunks(documents[0].id)
+    expect(chunks.length).toBe(1)
+    expect(chunks[0].content).toContain('孤立大标题')
+    expect(chunks[0].content).toContain('真正有意义的正文内容')
+
+    // 完全无关的查询在较高 minScore 门槛下应过滤掉垃圾上下文
+    const unrelatedRes = await runAdvancedRagSearch(
+      {
+        chunks: store.getChunks(),
+        collections: store.getCollections(),
+        graph: store.getConstellation()
+      },
+      { query: '今天中午食堂吃红烧肉还是麻辣烫', topK: 5, minScore: 0.45, mcpExposedOnly: true }
+    )
+    expect(unrelatedRes.results.length).toBe(0)
+    expect(unrelatedRes.stats.filteredLowScore).toBeGreaterThanOrEqual(0)
+
+    // 单文档切片上限 maxChunksPerDoc=1 不得让同一文档占据多条名额
+    const cappedRes = await runAdvancedRagSearch(
+      {
+        chunks: store.getChunks(),
+        collections: store.getCollections(),
+        graph: store.getConstellation()
+      },
+      { query: 'token', topK: 5, maxChunksPerDoc: 1, mcpExposedOnly: true }
+    )
+    const docIds = cappedRes.results.map((r) => r.chunk.docId)
+    expect(new Set(docIds).size).toBe(docIds.length)
+  })
 })

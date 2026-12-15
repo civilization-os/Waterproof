@@ -57,6 +57,7 @@ const api: WaterproofApi = {
     downloadUpdate: () => ipcRenderer.invoke('app:downloadUpdate'),
     quitAndInstallUpdate: () => ipcRenderer.invoke('app:quitAndInstallUpdate'),
     openExternal: (url) => ipcRenderer.invoke('app:openExternal', url),
+    testNetworkProxy: () => ipcRenderer.invoke('app:testNetworkProxy'),
     onUpdateChanged: (cb) => {
       const listener = (
         _: Electron.IpcRendererEvent,

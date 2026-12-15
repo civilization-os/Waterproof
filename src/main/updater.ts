@@ -1,4 +1,4 @@
-import { app, shell } from 'electron'
+import { app, net, shell } from 'electron'
 import { autoUpdater } from 'electron-updater'
 import type { AppUpdateState } from '../core/types'
 
@@ -190,7 +190,7 @@ export class AppUpdaterManager {
         error: undefined,
         message: '正在通过 GitHub Releases API 检查版本...'
       })
-      const res = await fetch(LATEST_RELEASE_API, {
+      const res = await net.fetch(LATEST_RELEASE_API, {
         headers: {
           Accept: 'application/vnd.github+json',
           'User-Agent': `${GITHUB_REPO}-Updater`

@@ -468,22 +468,28 @@ export async function runAdvancedRagSearch(
       chunkId: c.id,
       score: Math.max(0, cosineSimilarity(queryVec, c.vector))
     }))
-    .filter((x) => x.score > 0.05)
+    .filter((x) => x.score > 0.08)
     .sort((a, b) => b.score - a.score)
 
   const vectorRankMap = new Map<string, number>()
   vectorList.forEach((item, idx) => vectorRankMap.set(item.chunkId, idx + 1))
   const vectorTop = vectorList.slice(0, 24)
 
-  // 2C. 星图邻接扩展通道
+  // 2C. 星图邻接扩展通道（仅当锚点具有有效置信度时才触发扩散，避免噪声节点污染）
   const graphScoreMap = new Map<string, number>()
   if (enableGraphExpansion) {
     const seedNodes: string[] = []
     if (disambiguation.selectedEntityId) seedNodes.push(disambiguation.selectedEntityId)
     if (options.focusNodeId) seedNodes.push(options.focusNodeId)
-    // 从 BM25/Vector 前 2 名抽取高置信文档作为星图扩散起点
-    for (const topDoc of [bm25Ranked[0]?.[0], vectorTop[0]?.chunkId]) {
-      const chunk = scopedChunks.find((c) => c.id === topDoc)
+    // 仅当 BM25 或 Vector 首位超过最小置信度才作为星图扩散起点
+    const topBm25 = bm25Ranked[0]
+    if (topBm25 && topBm25[1].score >= 0.35) {
+      const chunk = scopedChunks.find((c) => c.id === topBm25[0])
+      if (chunk) seedNodes.push(`doc:${chunk.docId}`)
+    }
+    const topVec = vectorTop[0]
+    if (topVec && topVec.score >= 0.16) {
+      const chunk = scopedChunks.find((c) => c.id === topVec.chunkId)
       if (chunk) seedNodes.push(`doc:${chunk.docId}`)
     }
 
@@ -631,12 +637,13 @@ export async function runAdvancedRagSearch(
   }
 
   const maxRrf = fusedList.reduce((m, f) => Math.max(m, f.rrfScore), 0.0001)
+  const normBaseRrf = Math.max(maxRrf, 0.045)
   const blendAlpha = Math.max(0, Math.min(1, activeProfile.rerankWeight))
 
   const combined: RagResultItem[] = fusedList.map((item, idx) => {
     const vRank = vectorRankMap.get(item.chunk.id) ?? fusedList.length + 3
     const rawRerank = rerankResults[idx].rerankScore
-    const normRrf = item.rrfScore / maxRrf
+    const normRrf = item.rrfScore / normBaseRrf
     const finalScore = enableRerank
       ? Number(
           Math.max(
@@ -657,18 +664,54 @@ export async function runAdvancedRagSearch(
 
   combined.sort((a, b) => b.rerankScore - a.rerankScore)
 
-  // 5. 按 Token 预算组装输出并计算 Rank 跃升变化
+  // 5. 按质量门控（minScore + 证据双校验 + 相对断崖裁剪）、单文档数量上限与 Token 预算组装输出
+  const minScore = Math.max(0, options.minScore ?? 0)
+  const maxChunksPerDoc =
+    options.maxChunksPerDoc && options.maxChunksPerDoc > 0
+      ? options.maxChunksPerDoc
+      : Infinity
+  const topScore = combined[0]?.rerankScore ?? 0
+
   const finalResults: RagResultItem[] = []
+  const perDocCounts = new Map<string, number>()
   let usedTokens = 0
+  let filteredLowScore = 0
+  let filteredDocCap = 0
+
   for (let i = 0; i < combined.length; i++) {
     if (finalResults.length >= topK) break
     const item = combined[i]
+
+    // 绝对最低分底线 + 弱信号双校验 + 相对断崖阈值（防止硬凑 topK 引入尾端噪声）
+    if (minScore > 0) {
+      const floor =
+        finalResults.length === 0 ? minScore : Math.max(minScore, topScore * 0.48)
+      const lacksEvidence =
+        item.bm25Score < 0.25 &&
+        item.vectorScore < 0.16 &&
+        !disambiguation.selectedEntityId &&
+        !options.focusNodeId
+      if (item.rerankScore < floor || lacksEvidence) {
+        filteredLowScore++
+        continue
+      }
+    }
+
+    // 限制单篇文档在单次返回池中最多占用的切片数，保证多样视角
+    const docCount = perDocCounts.get(item.chunk.docId) ?? 0
+    if (docCount >= maxChunksPerDoc) {
+      filteredDocCap++
+      continue
+    }
+
     if (finalResults.length > 0 && usedTokens + item.chunk.tokenCount > tokenBudget) {
       continue
     }
+
     item.finalRank = finalResults.length + 1
     item.rankDelta = item.vectorRank - item.finalRank
     usedTokens += item.chunk.tokenCount
+    perDocCounts.set(item.chunk.docId, docCount + 1)
     finalResults.push(item)
   }
 
@@ -681,6 +724,8 @@ export async function runAdvancedRagSearch(
       graphHits: graphRanked.length,
       fusedCandidates: fusedList.length,
       finalCount: finalResults.length,
+      filteredLowScore,
+      filteredDocCap,
       assembledTokens: usedTokens,
       tokenBudget,
       latencyMs: Math.max(1, Math.round(performance.now() - start)),

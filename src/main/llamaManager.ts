@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 import readline from 'node:readline'
-import { app } from 'electron'
+import { app, net } from 'electron'
 import {
   KnowledgeStore,
   LlamaEngineStatus,
@@ -245,7 +245,7 @@ export class LlamaManager {
     // 异步后台流式下载，避免阻塞 IPC invoke 返回
     ;(async () => {
       try {
-        const res = await fetch(url, {
+        const res = await net.fetch(url, {
           signal: controller.signal,
           redirect: 'follow',
           headers: { 'User-Agent': 'Waterproof-Desktop/1.0' }

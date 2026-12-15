@@ -1,6 +1,18 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { app, BrowserWindow, Menu, Tray, dialog, ipcMain, nativeImage, nativeTheme, shell } from 'electron'
+import {
+  app,
+  BrowserWindow,
+  Menu,
+  Tray,
+  dialog,
+  ipcMain,
+  nativeImage,
+  nativeTheme,
+  net,
+  session,
+  shell
+} from 'electron'
 import {
   KnowledgeStore,
   LlamaInferenceHooks,
@@ -26,6 +38,25 @@ let mcpHttp!: WaterproofMcpHttpServer
 let llamaManager!: LlamaManager
 let appUpdater!: AppUpdaterManager
 let dataDir = ''
+
+async function applyNetworkProxy(cfg: McpServerConfig): Promise<void> {
+  const mode = cfg.proxyMode ?? 'system'
+  try {
+    if (mode === 'custom' && cfg.customProxyUrl?.trim()) {
+      await session.defaultSession.setProxy({
+        mode: 'fixed_servers',
+        proxyRules: cfg.customProxyUrl.trim(),
+        proxyBypassRules: 'localhost,127.0.0.1,<local>'
+      })
+    } else if (mode === 'direct') {
+      await session.defaultSession.setProxy({ mode: 'direct' })
+    } else {
+      await session.defaultSession.setProxy({ mode: 'system' })
+    }
+  } catch {
+    // 忽略代理参数解析异常，防止阻断启动
+  }
+}
 
 function buildInferenceHooks(): LlamaInferenceHooks {
   return {
@@ -337,6 +368,9 @@ function registerIpcHandlers() {
   ipcMain.handle('mcp:updateConfig', async (_e, partial: Partial<McpServerConfig>) => {
     const prevPort = store.getMcpConfig().port
     const next = store.updateMcpConfig(partial)
+    if (partial.proxyMode !== undefined || partial.customProxyUrl !== undefined) {
+      await applyNetworkProxy(next)
+    }
     if (partial.port && partial.port !== prevPort && mcpHttp.getStatus().running) {
       await mcpHttp.stop()
       await mcpHttp.start()
@@ -372,6 +406,37 @@ function registerIpcHandlers() {
       return shell.openExternal(url)
     }
     return undefined
+  })
+
+  ipcMain.handle('app:testNetworkProxy', async () => {
+    const cfg = store.getMcpConfig()
+    await applyNetworkProxy(cfg)
+    const mirror = cfg.modelMirror ?? 'hf-mirror'
+    const probeUrl =
+      mirror === 'huggingface' ? 'https://huggingface.co' : 'https://hf-mirror.com'
+    const resolvedProxy = await session.defaultSession.resolveProxy(probeUrl)
+    const t0 = performance.now()
+    try {
+      const res = await net.fetch(probeUrl, {
+        method: 'HEAD',
+        signal: AbortSignal.timeout(6000)
+      })
+      const latencyMs = Math.max(1, Math.round(performance.now() - t0))
+      return {
+        ok: res.ok || res.status < 500,
+        resolvedProxy: resolvedProxy || 'DIRECT',
+        latencyMs,
+        message: `连通正常 (${probeUrl} · HTTP ${res.status} · ${latencyMs}ms)`
+      }
+    } catch (err) {
+      const latencyMs = Math.max(1, Math.round(performance.now() - t0))
+      return {
+        ok: false,
+        resolvedProxy: resolvedProxy || 'DIRECT',
+        latencyMs,
+        message: err instanceof Error ? err.message : String(err)
+      }
+    }
   })
 
   ipcMain.handle('models:getState', () => llamaManager.getFullState())
@@ -496,6 +561,7 @@ app.whenReady().then(async () => {
   if (!gotSingleInstanceLock) return
   dataDir = process.env.WATERPROOF_DATA_DIR || path.join(app.getPath('appData'), 'waterproof-kb')
   store = new KnowledgeStore(dataDir, { seedIfEmpty: true })
+  await applyNetworkProxy(store.getMcpConfig())
 
   llamaManager = new LlamaManager(store, dataDir, {
     onDownloadProgress: (payload) => {

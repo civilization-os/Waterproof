@@ -102,6 +102,8 @@ export interface RagSearchOptions {
   selectedEntityId?: string | null
   topK?: number
   tokenBudget?: number
+  minScore?: number
+  maxChunksPerDoc?: number
   enableDisambiguation?: boolean
   enableGraphExpansion?: boolean
   enableRerank?: boolean
@@ -118,6 +120,8 @@ export interface RagSearchResponse {
     graphHits: number
     fusedCandidates: number
     finalCount: number
+    filteredLowScore?: number
+    filteredDocCap?: number
     assembledTokens: number
     tokenBudget: number
     latencyMs: number
@@ -205,6 +209,8 @@ export interface McpToolConfig {
 
 export type ThemePreference = 'dark' | 'light' | 'system'
 
+export type ProxyMode = 'system' | 'custom' | 'direct'
+
 export type ModelTierId = 'auto' | 'fallback' | 'eco' | 'balanced' | 'pro'
 export type ResolvedModelTierId = 'fallback' | 'eco' | 'balanced' | 'pro'
 export type ModelRole = 'embedding' | 'rerank' | 'llm'
@@ -289,6 +295,8 @@ export interface McpServerConfig {
   theme?: ThemePreference
   modelTier?: ModelTierId
   modelMirror?: ModelMirror
+  proxyMode?: ProxyMode
+  customProxyUrl?: string
   enableLocalLlmDisambiguation?: boolean
   customModelPaths?: Partial<Record<ModelRole, string>>
   tools: McpToolConfig[]
@@ -404,6 +412,12 @@ export interface WaterproofApi {
     downloadUpdate: () => Promise<AppUpdateState>
     quitAndInstallUpdate: () => Promise<void>
     openExternal: (url: string) => Promise<void>
+    testNetworkProxy: () => Promise<{
+      ok: boolean
+      resolvedProxy: string
+      latencyMs: number
+      message: string
+    }>
     onUpdateChanged: (cb: (state: AppUpdateState) => void) => () => void
   }
   models: {

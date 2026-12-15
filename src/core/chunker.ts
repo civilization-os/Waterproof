@@ -136,11 +136,50 @@ export function chunkDocument(doc: DocumentRecord, options: ChunkOptions = {}): 
     })
   }
 
+  // 1.5 合并“仅含 Markdown 标题、无正文”的空壳前置小节到下一有效小节，避免污染检索 Top-K
+  const isHeadingOnly = (secLines: string[]): boolean => {
+    const nonEmpty = secLines.map((l) => l.trim()).filter(Boolean)
+    return nonEmpty.length > 0 && nonEmpty.every((l) => /^#{1,6}\s+/.test(l))
+  }
+  const compactedSections: RawSection[] = []
+  let pendingHeadingLines: string[] = []
+  let pendingStartLine: number | null = null
+
+  for (let idx = 0; idx < sections.length; idx++) {
+    const sec = sections[idx]
+    const hasNext = idx < sections.length - 1
+    if (isHeadingOnly(sec.lines) && hasNext) {
+      if (pendingStartLine === null) pendingStartLine = sec.startLine
+      pendingHeadingLines.push(...sec.lines.filter((l) => l.trim().length > 0))
+      continue
+    }
+    if (pendingHeadingLines.length > 0) {
+      compactedSections.push({
+        headingPath: sec.headingPath,
+        startLine: pendingStartLine ?? sec.startLine,
+        endLine: sec.endLine,
+        lines: [...pendingHeadingLines, '', ...sec.lines]
+      })
+      pendingHeadingLines = []
+      pendingStartLine = null
+    } else {
+      compactedSections.push(sec)
+    }
+  }
+  if (pendingHeadingLines.length > 0) {
+    compactedSections.push({
+      headingPath: sections[sections.length - 1]?.headingPath ?? [doc.title],
+      startLine: pendingStartLine ?? 1,
+      endLine: lines.length,
+      lines: pendingHeadingLines
+    })
+  }
+
   // 2. 对过长小节按代码块安全边界进行窗口切分
   const chunks: ChunkRecord[] = []
   let chunkIndex = 0
 
-  for (const sec of sections) {
+  for (const sec of compactedSections) {
     const secText = sec.lines.join('\n').trim()
     if (estimateTokens(secText) <= targetTokens) {
       const { entities } = extractEntitiesAndTags(secText)

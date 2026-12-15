@@ -49,15 +49,17 @@ export function tokenize(text: string): string[] {
     }
   }
 
-  // 2. 提取连续中文字符，生成单字 + 二元词组 (bigram) + 常见三元词
+  // 2. 提取连续中文字符：1~2 字保留单字，3 字及以上生成二元/三元词组，避免单字虚词污染 BM25
   let cjkRun = ''
   const flushCjkRun = () => {
     if (!cjkRun) return
     const chars = Array.from(cjkRun)
     for (let i = 0; i < chars.length; i++) {
-      const unigram = chars[i]
-      if (!STOP_WORDS.has(unigram)) {
-        tokens.push(unigram)
+      if (chars.length <= 2) {
+        const unigram = chars[i]
+        if (!STOP_WORDS.has(unigram)) {
+          tokens.push(unigram)
+        }
       }
       if (i + 1 < chars.length) {
         const bigram = chars[i] + chars[i + 1]
