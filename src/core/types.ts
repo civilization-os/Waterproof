@@ -6,6 +6,7 @@ export interface Collection {
   description: string
   color: string
   mcpExposed: boolean
+  folders?: string[]
   createdAt: string
 }
 
@@ -275,6 +276,15 @@ export interface LocalModelStatus {
   error?: string
 }
 
+export interface LlamaCacheStats {
+  embeddingHits: number
+  embeddingMisses: number
+  embeddingEntries: number
+  rerankHits: number
+  rerankMisses: number
+  rerankEntries: number
+}
+
 export interface LlamaEngineStatus {
   ready: boolean
   backend: 'vulkan' | 'cuda' | 'metal' | 'cpu' | 'fallback'
@@ -287,6 +297,7 @@ export interface LlamaEngineStatus {
   }
   vramTotalMB: number
   vramUsedMB: number
+  cacheStats?: LlamaCacheStats
   lastError?: string
 }
 
@@ -401,6 +412,15 @@ export interface WaterproofApi {
     deleteCollection: (
       collectionId: string
     ) => Promise<{ deleted: boolean; deletedDocs: number; deletedChunks: number }>
+    createFolder: (collectionId: string, folderPath: string) => Promise<Collection[]>
+    deleteFolder: (
+      collectionId: string,
+      folderPath: string
+    ) => Promise<{ deletedDocs: number; collections: Collection[] }>
+    moveDocument: (
+      docId: string,
+      targetFolderPath: string
+    ) => Promise<{ document: DocumentRecord; chunks: ChunkRecord[] } | null>
     toggleCollectionMcp: (collectionId: string, exposed: boolean) => Promise<Collection[]>
     upsertDocument: (input: {
       id?: string
@@ -410,8 +430,14 @@ export interface WaterproofApi {
       content: string
     }) => Promise<{ document: DocumentRecord; chunks: ChunkRecord[] }>
     deleteDocument: (docId: string) => Promise<boolean>
-    importFilesDialog: (collectionId: string) => Promise<{ importedCount: number; chunkCount: number }>
-    importFolderDialog: (collectionId: string) => Promise<{ importedCount: number; chunkCount: number }>
+    importFilesDialog: (
+      collectionId: string,
+      targetFolder?: string
+    ) => Promise<{ importedCount: number; chunkCount: number }>
+    importFolderDialog: (
+      collectionId: string,
+      targetFolder?: string
+    ) => Promise<{ importedCount: number; chunkCount: number }>
     resetDemoData: () => Promise<KnowledgeSnapshot>
     clearAllData: () => Promise<KnowledgeSnapshot>
     getTrash: () => Promise<TrashItem[]>

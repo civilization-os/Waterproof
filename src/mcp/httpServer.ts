@@ -80,6 +80,56 @@ export class WaterproofMcpHttpServer {
         return
       }
 
+      // 仅供本机 stdio MCP 进程复用桌面端常驻内存的 GGUF 模型与 LRU 缓存
+      if (urlPath === '/internal/inference' && req.method === 'POST') {
+        const remote = req.socket.remoteAddress ?? ''
+        const isLoopback =
+          remote === '127.0.0.1' || remote === '::1' || remote === '::ffff:127.0.0.1'
+        if (!isLoopback) {
+          res.writeHead(403, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ error: 'Loopback only' }))
+          return
+        }
+        try {
+          const body = (await readJsonBody(req)) as {
+            action?: string
+            texts?: string[]
+            query?: string
+            documents?: string[]
+            candidates?: string[]
+          }
+          let result: unknown = null
+          if (body?.action === 'embed' && Array.isArray(body.texts) && this.inference?.embedTexts) {
+            result = await this.inference.embedTexts(body.texts)
+          } else if (
+            body?.action === 'rerank' &&
+            typeof body.query === 'string' &&
+            Array.isArray(body.documents) &&
+            this.inference?.rerankDocuments
+          ) {
+            result = await this.inference.rerankDocuments(body.query, body.documents)
+          } else if (
+            body?.action === 'disambiguate' &&
+            typeof body.query === 'string' &&
+            Array.isArray(body.candidates) &&
+            this.inference?.disambiguateWithLlm
+          ) {
+            result = await this.inference.disambiguateWithLlm(body.query, body.candidates)
+          }
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ ok: true, result }))
+        } catch (err) {
+          res.writeHead(500, { 'Content-Type': 'application/json' })
+          res.end(
+            JSON.stringify({
+              ok: false,
+              error: err instanceof Error ? err.message : String(err)
+            })
+          )
+        }
+        return
+      }
+
       if (urlPath !== '/mcp') {
         res.writeHead(404, { 'Content-Type': 'application/json' })
         res.end(JSON.stringify({ error: 'Not found. Use /mcp endpoint.' }))

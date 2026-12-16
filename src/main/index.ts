@@ -297,6 +297,18 @@ function registerIpcHandlers() {
     store.deleteCollection(collectionId)
   )
 
+  ipcMain.handle('kb:createFolder', (_e, collectionId: string, folderPath: string) =>
+    store.createFolder(collectionId, folderPath)
+  )
+
+  ipcMain.handle('kb:deleteFolder', (_e, collectionId: string, folderPath: string) =>
+    store.deleteFolder(collectionId, folderPath)
+  )
+
+  ipcMain.handle('kb:moveDocument', (_e, docId: string, targetFolderPath: string) =>
+    store.moveDocument(docId, targetFolderPath)
+  )
+
   ipcMain.handle('kb:toggleCollectionMcp', (_e, collectionId: string, exposed: boolean) =>
     store.setCollectionMcpExposed(collectionId, exposed)
   )
@@ -327,46 +339,55 @@ function registerIpcHandlers() {
 
   ipcMain.handle('kb:deleteDocument', (_e, docId: string) => store.deleteDocument(docId))
 
-  ipcMain.handle('kb:importFilesDialog', async (_e, collectionId: string) => {
-    if (!mainWindow) return { importedCount: 0, chunkCount: 0 }
-    const result = await dialog.showOpenDialog(mainWindow, {
-      title: '选择本地文档导入知识库',
-      properties: ['openFile', 'multiSelections'],
-      filters: [
-        { name: '知识文档与代码', extensions: ['md', 'mdx', 'txt', 'json', 'ts', 'tsx', 'js', 'py', 'go'] }
-      ]
-    })
-    if (result.canceled || result.filePaths.length === 0) {
-      return { importedCount: 0, chunkCount: 0 }
+  ipcMain.handle(
+    'kb:importFilesDialog',
+    async (_e, collectionId: string, targetFolder?: string) => {
+      if (!mainWindow) return { importedCount: 0, chunkCount: 0 }
+      const result = await dialog.showOpenDialog(mainWindow, {
+        title: '选择本地文档导入知识库',
+        properties: ['openFile', 'multiSelections'],
+        filters: [
+          { name: '知识文档与代码', extensions: ['md', 'mdx', 'txt', 'json', 'ts', 'tsx', 'js', 'py', 'go'] }
+        ]
+      })
+      if (result.canceled || result.filePaths.length === 0) {
+        return { importedCount: 0, chunkCount: 0 }
+      }
+      const res = store.importLocalFiles(
+        collectionId,
+        result.filePaths.map((p) => ({ path: p })),
+        targetFolder
+      )
+      if (res.importedCount > 0 && llamaManager.resolveActiveModelPath('embedding')) {
+        await store.reindexAllVectors((texts) => llamaManager.embedTexts(texts))
+      }
+      return res
     }
-    const res = store.importLocalFiles(
-      collectionId,
-      result.filePaths.map((p) => ({ path: p }))
-    )
-    if (res.importedCount > 0 && llamaManager.resolveActiveModelPath('embedding')) {
-      await store.reindexAllVectors((texts) => llamaManager.embedTexts(texts))
-    }
-    return res
-  })
+  )
 
-  ipcMain.handle('kb:importFolderDialog', async (_e, collectionId: string) => {
-    if (!mainWindow) return { importedCount: 0, chunkCount: 0 }
-    const result = await dialog.showOpenDialog(mainWindow, {
-      title: '选择本地文件夹批量索引',
-      properties: ['openDirectory']
-    })
-    if (result.canceled || result.filePaths.length === 0) {
-      return { importedCount: 0, chunkCount: 0 }
+  ipcMain.handle(
+    'kb:importFolderDialog',
+    async (_e, collectionId: string, targetFolder?: string) => {
+      if (!mainWindow) return { importedCount: 0, chunkCount: 0 }
+      const result = await dialog.showOpenDialog(mainWindow, {
+        title: '选择本地文件夹批量索引',
+        properties: ['openDirectory']
+      })
+      if (result.canceled || result.filePaths.length === 0) {
+        return { importedCount: 0, chunkCount: 0 }
+      }
+      const baseDir = result.filePaths[0]
+      const collected: Array<{ path: string; baseDir: string }> = []
+      collectFilesRecursively(baseDir, collected, baseDir)
+      const rootFolderName = path.basename(baseDir)
+      const combinedPrefix = targetFolder ? `${targetFolder}/${rootFolderName}` : rootFolderName
+      const res = store.importLocalFiles(collectionId, collected, combinedPrefix)
+      if (res.importedCount > 0 && llamaManager.resolveActiveModelPath('embedding')) {
+        await store.reindexAllVectors((texts) => llamaManager.embedTexts(texts))
+      }
+      return res
     }
-    const baseDir = result.filePaths[0]
-    const collected: Array<{ path: string; baseDir: string }> = []
-    collectFilesRecursively(baseDir, collected, baseDir)
-    const res = store.importLocalFiles(collectionId, collected)
-    if (res.importedCount > 0 && llamaManager.resolveActiveModelPath('embedding')) {
-      await store.reindexAllVectors((texts) => llamaManager.embedTexts(texts))
-    }
-    return res
-  })
+  )
 
   ipcMain.handle('kb:resetDemoData', () => {
     store.seedDemoData()
@@ -559,6 +580,9 @@ function registerIpcHandlers() {
     store.updateMcpConfig({
       customModelPaths: { ...prev, [role]: selectedPath }
     })
+    if (role === 'embedding' || role === 'rerank') {
+      void llamaManager.warmupResidentModels()
+    }
     return selectedPath
   })
 

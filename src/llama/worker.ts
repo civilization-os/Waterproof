@@ -4,7 +4,8 @@ import type {
   Llama,
   LlamaEmbeddingContext,
   LlamaModel,
-  LlamaRankingContext
+  LlamaRankingContext,
+  Token
 } from 'node-llama-cpp'
 
 interface RpcRequest {
@@ -35,8 +36,15 @@ let llamaInstance: Llama | null = null
 let embedSlot: LoadedRole<LlamaEmbeddingContext> | null = null
 let rerankSlot: LoadedRole<LlamaRankingContext> | null = null
 let llmSlot: { modelPath: string; model: LlamaModel; lastUsedAt: number } | null = null
+let opQueue: Promise<unknown> = Promise.resolve()
 
 const LLM_IDLE_MS = 5 * 60 * 1000
+
+function enqueueOp<T>(fn: () => Promise<T>): Promise<T> {
+  const next = opQueue.then(fn, fn)
+  opQueue = next.catch(() => {})
+  return next
+}
 
 async function getLlamaInstance(): Promise<Llama> {
   if (!llamaInstance) {
@@ -66,10 +74,10 @@ async function getStatusSnapshot() {
   }
 }
 
-async function ensureEmbedding(modelPath: string): Promise<LlamaEmbeddingContext> {
-  if (embedSlot && embedSlot.modelPath === modelPath) {
+async function ensureEmbedding(modelPath: string): Promise<LoadedRole<LlamaEmbeddingContext>> {
+  if (embedSlot && embedSlot.modelPath === modelPath && !embedSlot.ctx.disposed) {
     embedSlot.lastUsedAt = Date.now()
-    return embedSlot.ctx
+    return embedSlot
   }
   if (embedSlot) {
     await embedSlot.ctx.dispose().catch(() => {})
@@ -78,15 +86,15 @@ async function ensureEmbedding(modelPath: string): Promise<LlamaEmbeddingContext
   }
   const llama = await getLlamaInstance()
   const model = await llama.loadModel({ modelPath })
-  const ctx = await model.createEmbeddingContext({ contextSize: { min: 512, max: 2048 } })
+  const ctx = await model.createEmbeddingContext({ contextSize: { min: 512, max: 4096 } })
   embedSlot = { modelPath, model, ctx, lastUsedAt: Date.now() }
-  return ctx
+  return embedSlot
 }
 
-async function ensureRerank(modelPath: string): Promise<LlamaRankingContext> {
-  if (rerankSlot && rerankSlot.modelPath === modelPath) {
+async function ensureRerank(modelPath: string): Promise<LoadedRole<LlamaRankingContext>> {
+  if (rerankSlot && rerankSlot.modelPath === modelPath && !rerankSlot.ctx.disposed) {
     rerankSlot.lastUsedAt = Date.now()
-    return rerankSlot.ctx
+    return rerankSlot
   }
   if (rerankSlot) {
     await rerankSlot.ctx.dispose().catch(() => {})
@@ -95,9 +103,9 @@ async function ensureRerank(modelPath: string): Promise<LlamaRankingContext> {
   }
   const llama = await getLlamaInstance()
   const model = await llama.loadModel({ modelPath })
-  const ctx = await model.createRankingContext({ contextSize: { min: 512, max: 2048 } })
+  const ctx = await model.createRankingContext({ contextSize: { min: 512, max: 4096 } })
   rerankSlot = { modelPath, model, ctx, lastUsedAt: Date.now() }
-  return ctx
+  return rerankSlot
 }
 
 async function ensureLlm(modelPath: string): Promise<LlamaModel> {
@@ -113,6 +121,127 @@ async function ensureLlm(modelPath: string): Promise<LlamaModel> {
   const model = await llama.loadModel({ modelPath })
   llmSlot = { modelPath, model, lastUsedAt: Date.now() }
   return model
+}
+
+function l2Normalize(vec: number[]): number[] {
+  let norm = 0
+  for (let i = 0; i < vec.length; i++) {
+    norm += vec[i] * vec[i]
+  }
+  if (norm <= 0) return vec
+  const inv = 1 / Math.sqrt(norm)
+  return vec.map((v) => v * inv)
+}
+
+/**
+ * 安全生成任意长度文本的向量：
+ * 当输入 token 数超过模型训练上下文（如 bge-small-zh 的 512 tokens）时，
+ * 自动按滑动窗口切分并对各窗口向量做均值池化 + L2 归一化，彻底避免超限报错回退 JS。
+ */
+async function embedTextSafely(
+  slot: LoadedRole<LlamaEmbeddingContext>,
+  rawText: string
+): Promise<number[]> {
+  const { ctx, model } = slot
+  const normalizedInput = rawText.trim() ? rawText : ' '
+  const trainLimit = Math.min(4096, Math.max(128, model.trainContextSize || 512))
+  const safeWindow = Math.max(48, trainLimit - 16)
+
+  const tokens = model.tokenize(normalizedInput, false)
+  if (tokens.length === 0) {
+    const emb = await ctx.getEmbeddingFor(' ')
+    return Array.from(emb.vector)
+  }
+
+  // 若直接满足 ctx.calculateInputLength 且在安全窗口内，单次编码即可
+  const inputLen = ctx.calculateInputLength(tokens)
+  if (inputLen < trainLimit && tokens.length <= safeWindow) {
+    try {
+      const emb = await ctx.getEmbeddingFor(tokens)
+      return Array.from(emb.vector)
+    } catch {
+      // 落入下方安全分窗逻辑
+    }
+  }
+
+  // 根据真实上下文上限收缩窗口（兼容 contextSize < trainContextSize 的显存受限场景）
+  let windowSize = safeWindow
+  while (windowSize > 48 && ctx.calculateInputLength(tokens.slice(0, windowSize)) >= trainLimit) {
+    windowSize = Math.max(48, Math.floor(windowSize * 0.8))
+  }
+
+  const stride = Math.max(24, Math.floor(windowSize * 0.85))
+  const slices: Token[][] = []
+  for (let start = 0; start < tokens.length; start += stride) {
+    const end = Math.min(tokens.length, start + windowSize)
+    slices.push(tokens.slice(start, end))
+    if (end >= tokens.length) break
+  }
+
+  let acc: number[] | null = null
+  let validCount = 0
+
+  for (const slice of slices) {
+    try {
+      const emb = await ctx.getEmbeddingFor(slice)
+      const vec = Array.from(emb.vector)
+      if (!acc) {
+        acc = new Array(vec.length).fill(0)
+      }
+      for (let i = 0; i < vec.length; i++) {
+        acc[i] += vec[i]
+      }
+      validCount++
+    } catch {
+      // 极端情况进一步折半重试前半段，确保单条永不炸整批
+      if (slice.length > 32) {
+        const half = await ctx.getEmbeddingFor(slice.slice(0, Math.floor(slice.length / 2))).catch(() => null)
+        if (half) {
+          const vec = Array.from(half.vector)
+          if (!acc) acc = new Array(vec.length).fill(0)
+          for (let i = 0; i < vec.length; i++) acc[i] += vec[i]
+          validCount++
+        }
+      }
+    }
+  }
+
+  if (!acc || validCount === 0) {
+    throw new Error('Embedding context failed to evaluate all token windows')
+  }
+  const avg = acc.map((v) => v / validCount)
+  return l2Normalize(avg)
+}
+
+async function rerankSafely(
+  slot: LoadedRole<LlamaRankingContext>,
+  query: string,
+  documents: string[]
+): Promise<number[]> {
+  const { ctx } = slot
+  const maxQueryTokens = Math.max(24, Math.floor(ctx.contextSize * 0.35))
+  let queryTokens = ctx.model.tokenize(query.trim() || ' ', false)
+  if (queryTokens.length > maxQueryTokens) {
+    queryTokens = queryTokens.slice(0, maxQueryTokens)
+  }
+  const safeQuery: Token[] | string = queryTokens.length > 0 ? queryTokens : ' '
+  const safeDocs = documents.map((d) => (d && d.trim() ? d : ' '))
+
+  try {
+    return await ctx.rankAll(safeQuery, safeDocs, { onOverflow: 'maxChunk' })
+  } catch {
+    // 若批量 rankAll 遇到异常文档，退回逐条安全精排避免整批失败回退 JS
+    const scores: number[] = []
+    for (const doc of safeDocs) {
+      try {
+        const s = await ctx.rank(safeQuery, doc, { onOverflow: 'maxChunk' })
+        scores.push(Number.isFinite(s) ? s : 0)
+      } catch {
+        scores.push(0)
+      }
+    }
+    return scores
+  }
 }
 
 async function unloadRole(role: string) {
@@ -132,10 +261,10 @@ async function unloadRole(role: string) {
   }
 }
 
-// 定期释放长时间闲置的生成式 LLM 显存
+// Embedding 与 Rerank 常驻内存以保障毫秒级检索响应；仅闲置生成式 LLM 自动卸载释放显存
 setInterval(() => {
   if (llmSlot && Date.now() - llmSlot.lastUsedAt > LLM_IDLE_MS) {
-    unloadRole('llm').catch(() => {})
+    enqueueOp(() => unloadRole('llm')).catch(() => {})
   }
 }, 60_000).unref()
 
@@ -148,15 +277,36 @@ async function handleRequest(req: RpcRequest): Promise<unknown> {
       return getStatusSnapshot()
     }
 
+    case 'warmup': {
+      const embPath = typeof p.embeddingModelPath === 'string' ? p.embeddingModelPath : ''
+      const rerankPath = typeof p.rerankModelPath === 'string' ? p.rerankModelPath : ''
+      const warnings: string[] = []
+      if (embPath) {
+        try {
+          await ensureEmbedding(embPath)
+        } catch (err) {
+          warnings.push(`Embedding 预热失败: ${err instanceof Error ? err.message : String(err)}`)
+        }
+      }
+      if (rerankPath) {
+        try {
+          await ensureRerank(rerankPath)
+        } catch (err) {
+          warnings.push(`Rerank 预热失败: ${err instanceof Error ? err.message : String(err)}`)
+        }
+      }
+      const snap = await getStatusSnapshot()
+      return { ...snap, warnings }
+    }
+
     case 'embed': {
       const modelPath = String(p.modelPath || '')
       const texts = Array.isArray(p.texts) ? (p.texts as string[]) : []
       if (!modelPath || texts.length === 0) return { vectors: [] }
-      const ctx = await ensureEmbedding(modelPath)
+      const slot = await ensureEmbedding(modelPath)
       const vectors: number[][] = []
       for (const text of texts) {
-        const emb = await ctx.getEmbeddingFor(text)
-        vectors.push(Array.from(emb.vector))
+        vectors.push(await embedTextSafely(slot, text))
       }
       return { vectors }
     }
@@ -166,8 +316,8 @@ async function handleRequest(req: RpcRequest): Promise<unknown> {
       const query = String(p.query || '')
       const documents = Array.isArray(p.documents) ? (p.documents as string[]) : []
       if (!modelPath || !query || documents.length === 0) return { scores: [] }
-      const ctx = await ensureRerank(modelPath)
-      const scores = await ctx.rankAll(query, documents, { onOverflow: 'maxChunk' })
+      const slot = await ensureRerank(modelPath)
+      const scores = await rerankSafely(slot, query, documents)
       return { scores }
     }
 
@@ -223,7 +373,7 @@ async function handleRequest(req: RpcRequest): Promise<unknown> {
 }
 
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity })
-rl.on('line', async (line) => {
+rl.on('line', (line) => {
   const trimmed = line.trim()
   if (!trimmed) return
   let req: RpcRequest
@@ -233,13 +383,14 @@ rl.on('line', async (line) => {
     return
   }
 
-  try {
-    const result = await handleRequest(req)
-    process.stdout.write(JSON.stringify({ id: req.id, ok: true, result }) + '\n')
-  } catch (err) {
-    const error = err instanceof Error ? err.message : String(err)
-    process.stdout.write(JSON.stringify({ id: req.id, ok: false, error }) + '\n')
-  }
+  enqueueOp(() => handleRequest(req))
+    .then((result) => {
+      process.stdout.write(JSON.stringify({ id: req.id, ok: true, result }) + '\n')
+    })
+    .catch((err) => {
+      const error = err instanceof Error ? err.message : String(err)
+      process.stdout.write(JSON.stringify({ id: req.id, ok: false, error }) + '\n')
+    })
 })
 
 process.on('SIGTERM', async () => {

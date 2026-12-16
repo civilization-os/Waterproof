@@ -580,12 +580,24 @@ export default function App() {
               selectedCollectionId={selectedCollectionId}
               selectedDocId={selectedDocId}
               onSelectDoc={setSelectedDocId}
-              onImportFiles={async (colId) => {
-                await window.waterproof.kb.importFilesDialog(colId)
+              onImportFiles={async (colId, targetFolder) => {
+                await window.waterproof.kb.importFilesDialog(colId, targetFolder)
                 await refreshAll()
               }}
-              onImportFolder={async (colId) => {
-                await window.waterproof.kb.importFolderDialog(colId)
+              onImportFolder={async (colId, targetFolder) => {
+                await window.waterproof.kb.importFolderDialog(colId, targetFolder)
+                await refreshAll()
+              }}
+              onCreateFolder={async (colId, folderPath) => {
+                await window.waterproof.kb.createFolder(colId, folderPath)
+                await refreshAll()
+              }}
+              onDeleteFolder={async (colId, folderPath) => {
+                await window.waterproof.kb.deleteFolder(colId, folderPath)
+                await refreshAll()
+              }}
+              onMoveDocument={async (docId, targetFolderPath) => {
+                await window.waterproof.kb.moveDocument(docId, targetFolderPath)
                 await refreshAll()
               }}
               onUpsertDoc={async (input) => {

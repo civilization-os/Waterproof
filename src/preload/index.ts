@@ -13,12 +13,20 @@ const api: WaterproofApi = {
       ipcRenderer.invoke('kb:createCollection', name, description, mcpExposed),
     deleteCollection: (collectionId) =>
       ipcRenderer.invoke('kb:deleteCollection', collectionId),
+    createFolder: (collectionId, folderPath) =>
+      ipcRenderer.invoke('kb:createFolder', collectionId, folderPath),
+    deleteFolder: (collectionId, folderPath) =>
+      ipcRenderer.invoke('kb:deleteFolder', collectionId, folderPath),
+    moveDocument: (docId, targetFolderPath) =>
+      ipcRenderer.invoke('kb:moveDocument', docId, targetFolderPath),
     toggleCollectionMcp: (collectionId, exposed) =>
       ipcRenderer.invoke('kb:toggleCollectionMcp', collectionId, exposed),
     upsertDocument: (input) => ipcRenderer.invoke('kb:upsertDocument', input),
     deleteDocument: (docId) => ipcRenderer.invoke('kb:deleteDocument', docId),
-    importFilesDialog: (collectionId) => ipcRenderer.invoke('kb:importFilesDialog', collectionId),
-    importFolderDialog: (collectionId) => ipcRenderer.invoke('kb:importFolderDialog', collectionId),
+    importFilesDialog: (collectionId, targetFolder) =>
+      ipcRenderer.invoke('kb:importFilesDialog', collectionId, targetFolder),
+    importFolderDialog: (collectionId, targetFolder) =>
+      ipcRenderer.invoke('kb:importFolderDialog', collectionId, targetFolder),
     resetDemoData: () => ipcRenderer.invoke('kb:resetDemoData'),
     clearAllData: () => ipcRenderer.invoke('kb:clearAllData'),
     getTrash: () => ipcRenderer.invoke('kb:getTrash'),

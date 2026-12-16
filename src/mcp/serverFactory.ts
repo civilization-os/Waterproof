@@ -400,14 +400,17 @@ export function createWaterproofMcpServer(options: McpFactoryOptions): McpServer
       const payload = cols.map((col) => {
         const colDocs = docs.filter((d) => d.collectionId === col.id)
         const colChunkCount = allChunks.filter((c) => c.collectionId === col.id).length
+        const folders = store.getCollectionFolders(col.id)
         return {
           id: col.id,
           name: col.name,
           description: col.description,
           docCount: colDocs.length,
           chunkCount: colChunkCount,
+          folderCount: folders.length,
           ...(includeDocs
             ? {
+                folders,
                 documents: colDocs.slice(0, docLimit).map((d) => ({
                   id: d.id,
                   title: d.title,

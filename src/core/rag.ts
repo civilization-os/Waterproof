@@ -442,17 +442,18 @@ export async function runAdvancedRagSearch(
   const effectiveQueryText = disambiguation.rewrittenQueries.join(' ')
   const queryTokens = tokenize(effectiveQueryText)
 
-  // 2B 向量预处理：优先尝试本地 GGUF Embedding，仅在切片向量维度一致时启用
-  let queryVec = embedLocalText(effectiveQueryText)
+  // 2B 向量预处理：优先使用本地 GGUF Embedding，并兼容混合维度切片（已重建切片走 GGUF，未对齐旧切片回退内置向量）
+  const fallbackQueryVec = embedLocalText(effectiveQueryText)
+  let llamaQueryVec: number[] | null = null
   if (input.inference?.embedTexts && scopedChunks.length > 0) {
     const embRes = await input.inference.embedTexts([effectiveQueryText]).catch(() => null)
     const remoteOrLlamaVec = embRes?.vectors?.[0]
     if (
       remoteOrLlamaVec &&
       remoteOrLlamaVec.length > 0 &&
-      scopedChunks[0].vector.length === remoteOrLlamaVec.length
+      scopedChunks.some((c) => c.vector.length === remoteOrLlamaVec.length)
     ) {
-      queryVec = remoteOrLlamaVec
+      llamaQueryVec = remoteOrLlamaVec
     }
   }
 
@@ -464,10 +465,18 @@ export async function runAdvancedRagSearch(
 
   // 2B. Vector 通道
   const vectorList = scopedChunks
-    .map((c) => ({
-      chunkId: c.id,
-      score: Math.max(0, cosineSimilarity(queryVec, c.vector))
-    }))
+    .map((c) => {
+      const targetQueryVec =
+        llamaQueryVec && c.vector.length === llamaQueryVec.length
+          ? llamaQueryVec
+          : c.vector.length === fallbackQueryVec.length
+            ? fallbackQueryVec
+            : null
+      return {
+        chunkId: c.id,
+        score: targetQueryVec ? Math.max(0, cosineSimilarity(targetQueryVec, c.vector)) : 0
+      }
+    })
     .filter((x) => x.score > 0.08)
     .sort((a, b) => b.score - a.score)
 

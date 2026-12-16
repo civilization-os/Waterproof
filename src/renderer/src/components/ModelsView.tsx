@@ -270,13 +270,19 @@ export const ModelsView: React.FC = () => {
           {/* 3-Bay 模型槽位实时插卡状态条 */}
           <div className="mt-4 grid grid-cols-1 gap-2.5 border-t border-white/10 pt-3.5 md:grid-cols-3">
             {baySpecs.map((bay) => {
-              const status = bay.modelId
-                ? models.find((m) => m.spec.id === bay.modelId)
+              const loadedPath = engine.loadedModels[bay.role]
+              const loadedModel = loadedPath
+                ? models.find((m) => m.filePath === loadedPath)
                 : undefined
+              const status =
+                loadedModel ??
+                (bay.modelId ? models.find((m) => m.spec.id === bay.modelId) : undefined)
               const disabledByToggle =
                 bay.role === 'llm' && !state.enableLocalLlmDisambiguation
-              const loaded = Boolean(status?.loadedInEngine && !disabledByToggle)
-              const installed = Boolean(status?.installed)
+              const loaded = Boolean((loadedPath || status?.loadedInEngine) && !disabledByToggle)
+              const installed = Boolean(status?.installed || loadedPath)
+              const residentLabel =
+                bay.role === 'llm' ? 'ACTIVE' : '常驻内存'
               return (
                 <div
                   key={bay.bay}
@@ -290,7 +296,8 @@ export const ModelsView: React.FC = () => {
                     <div className="mt-0.5 truncate text-[11px] text-slate-400">
                       {disabledByToggle
                         ? '已旁路 (规则消歧)'
-                        : status?.spec.name ?? '内置轻量算法接管'}
+                        : status?.spec.name ??
+                          (loadedPath ? loadedPath.split(/[/\\]/).pop() : '内置轻量算法接管')}
                     </div>
                   </div>
                   <div className="flex shrink-0 items-center gap-1.5">
@@ -315,7 +322,7 @@ export const ModelsView: React.FC = () => {
                       {disabledByToggle
                         ? 'BYPASS'
                         : loaded
-                          ? 'ACTIVE'
+                          ? residentLabel
                           : installed
                             ? 'READY'
                             : bay.modelId
@@ -327,6 +334,45 @@ export const ModelsView: React.FC = () => {
               )
             })}
           </div>
+
+          {/* 常驻缓存加速监视条 */}
+          {engine.cacheStats && (
+            <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-white/10 bg-black/25 px-3 py-1.5 font-mono text-[10.5px] text-slate-300 tabular-nums">
+              <div className="flex flex-wrap items-center gap-3">
+                <span className="text-slate-400">CACHE ACCELERATION</span>
+                <span>
+                  Embedding 命中{' '}
+                  <strong className="text-emerald-300">{engine.cacheStats.embeddingHits}</strong>
+                  {' / '}
+                  {engine.cacheStats.embeddingHits + engine.cacheStats.embeddingMisses}
+                  <span className="ml-1 text-slate-400">
+                    ({engine.cacheStats.embeddingEntries} 项)
+                  </span>
+                </span>
+                <span className="opacity-30">|</span>
+                <span>
+                  Rerank 命中{' '}
+                  <strong className="text-emerald-300">{engine.cacheStats.rerankHits}</strong>
+                  {' / '}
+                  {engine.cacheStats.rerankHits + engine.cacheStats.rerankMisses}
+                  <span className="ml-1 text-slate-400">
+                    ({engine.cacheStats.rerankEntries} 项)
+                  </span>
+                </span>
+              </div>
+              {engine.vramUsedMB > 0 && (
+                <span className="text-slate-400">
+                  VRAM {engine.vramUsedMB} / {engine.vramTotalMB} MB
+                </span>
+              )}
+            </div>
+          )}
+
+          {engine.lastError && (
+            <div className="mt-2.5 rounded-md border border-amber-400/30 bg-amber-500/10 px-3 py-1.5 font-mono text-[11px] text-amber-200">
+              推理引擎提示: {engine.lastError}
+            </div>
+          )}
         </div>
 
         {reindexNotice && (

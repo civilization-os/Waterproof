@@ -221,6 +221,130 @@ export class KnowledgeStore {
     return this.state.collections
   }
 
+  private normalizeFolderPath(raw: string): string {
+    return raw
+      .replace(/\\/g, '/')
+      .split('/')
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0 && s !== '.' && s !== '..')
+      .join('/')
+  }
+
+  private collectFolderAncestors(folderPath: string): string[] {
+    const clean = this.normalizeFolderPath(folderPath)
+    if (!clean) return []
+    const parts = clean.split('/')
+    const res: string[] = []
+    for (let i = 0; i < parts.length; i++) {
+      res.push(parts.slice(0, i + 1).join('/'))
+    }
+    return res
+  }
+
+  public getCollectionFolders(collectionId: string): string[] {
+    const col = this.state.collections.find((c) => c.id === collectionId)
+    if (!col) return []
+    const set = new Set<string>()
+    for (const f of col.folders ?? []) {
+      for (const anc of this.collectFolderAncestors(f)) set.add(anc)
+    }
+    for (const doc of this.state.documents) {
+      if (doc.collectionId !== collectionId) continue
+      const dir = path.posix.dirname(doc.path.replace(/\\/g, '/'))
+      if (dir && dir !== '.') {
+        for (const anc of this.collectFolderAncestors(dir)) set.add(anc)
+      }
+    }
+    return Array.from(set).sort()
+  }
+
+  public createFolder(collectionId: string, folderPath: string): Collection[] {
+    const ancestors = this.collectFolderAncestors(folderPath)
+    if (ancestors.length === 0) return this.state.collections
+    this.state.collections = this.state.collections.map((c) => {
+      if (c.id !== collectionId) return c
+      const merged = Array.from(new Set([...(c.folders ?? []), ...ancestors])).sort()
+      return { ...c, folders: merged }
+    })
+    this.save()
+    return this.state.collections
+  }
+
+  public moveDocument(
+    docId: string,
+    targetFolderPath: string
+  ): { document: DocumentRecord; chunks: ChunkRecord[] } | null {
+    const doc = this.state.documents.find((d) => d.id === docId)
+    if (!doc) return null
+
+    const cleanFolder = this.normalizeFolderPath(targetFolderPath)
+    const fileName = path.posix.basename(doc.path.replace(/\\/g, '/'))
+    const nextPath = cleanFolder ? `${cleanFolder}/${fileName}` : fileName
+    const now = new Date().toISOString()
+
+    const updatedDoc: DocumentRecord = {
+      ...doc,
+      path: nextPath,
+      updatedAt: now
+    }
+
+    this.state.documents = this.state.documents.map((d) => (d.id === docId ? updatedDoc : d))
+    this.state.chunks = this.state.chunks.map((c) =>
+      c.docId === docId ? { ...c, docPath: nextPath } : c
+    )
+
+    if (cleanFolder) {
+      const ancestors = this.collectFolderAncestors(cleanFolder)
+      this.state.collections = this.state.collections.map((c) =>
+        c.id === doc.collectionId
+          ? {
+              ...c,
+              folders: Array.from(new Set([...(c.folders ?? []), ...ancestors])).sort()
+            }
+          : c
+      )
+    }
+
+    this.rebuildGraph()
+    this.save()
+    return {
+      document: updatedDoc,
+      chunks: this.getChunks(docId)
+    }
+  }
+
+  public deleteFolder(
+    collectionId: string,
+    folderPath: string
+  ): { deletedDocs: number; collections: Collection[] } {
+    const clean = this.normalizeFolderPath(folderPath)
+    if (!clean) return { deletedDocs: 0, collections: this.state.collections }
+
+    const prefix = `${clean}/`
+    const targetDocs = this.state.documents.filter(
+      (d) =>
+        d.collectionId === collectionId &&
+        (d.path.replace(/\\/g, '/') === clean || d.path.replace(/\\/g, '/').startsWith(prefix))
+    )
+
+    for (const doc of targetDocs) {
+      this.deleteDocument(doc.id)
+    }
+
+    this.state.collections = this.state.collections.map((c) => {
+      if (c.id !== collectionId) return c
+      const nextFolders = (c.folders ?? []).filter(
+        (f) => f !== clean && !f.startsWith(prefix)
+      )
+      return { ...c, folders: nextFolders }
+    })
+    this.save()
+    return {
+      deletedDocs: targetDocs.length,
+      collections: this.state.collections
+    }
+  }
+
   public setCollectionMcpExposed(collectionId: string, exposed: boolean): Collection[] {
     this.state.collections = this.state.collections.map((c) =>
       c.id === collectionId ? { ...c, mcpExposed: exposed } : c
@@ -595,11 +719,13 @@ export class KnowledgeStore {
 
   public importLocalFiles(
     collectionId: string,
-    files: Array<{ path: string; baseDir?: string }>
+    files: Array<{ path: string; baseDir?: string }>,
+    targetFolder?: string
   ): { importedCount: number; chunkCount: number } {
     let importedCount = 0
     let chunkCount = 0
     const supportedExts = new Set(['.md', '.mdx', '.txt', '.json', '.ts', '.tsx', '.js', '.py', '.go'])
+    const cleanPrefix = targetFolder ? this.normalizeFolderPath(targetFolder) : ''
 
     for (const item of files) {
       const ext = path.extname(item.path).toLowerCase()
@@ -608,9 +734,10 @@ export class KnowledgeStore {
         const stat = fs.statSync(item.path)
         if (!stat.isFile() || stat.size > 2 * 1024 * 1024) continue
         const content = fs.readFileSync(item.path, 'utf-8')
-        const relPath = item.baseDir
+        const rawRel = item.baseDir
           ? path.relative(item.baseDir, item.path).replace(/\\/g, '/')
           : path.basename(item.path)
+        const relPath = cleanPrefix ? `${cleanPrefix}/${rawRel}` : rawRel
         const { chunks } = this.upsertDocument({
           collectionId,
           title: path.basename(item.path),
