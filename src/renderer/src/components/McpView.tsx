@@ -5,7 +5,8 @@ import type {
   McpCallLog,
   McpServerConfig,
   McpServerStatus,
-  McpToolName
+  McpToolName,
+  WorkspaceSummary
 } from '@core/types'
 import { InlineConfirmButton } from './InlineConfirmButton'
 
@@ -14,10 +15,13 @@ interface McpViewProps {
   status: McpServerStatus
   logs: McpCallLog[]
   collections: Collection[]
+  workspaces: WorkspaceSummary[]
+  activeWorkspaceId: string
   stdioCommandExample: string
   onToggleServer: (enabled: boolean) => Promise<void>
   onToggleTool: (name: McpToolName, enabled: boolean) => Promise<void>
   onToggleCollectionMcp: (collectionId: string, exposed: boolean) => Promise<void>
+  onToggleWorkspaceMcp: (workspaceId: string, exposed: boolean) => Promise<void>
   onClearLogs: () => Promise<void>
   onRunSelfTest: () => Promise<void>
 }
@@ -27,16 +31,28 @@ export const McpView: React.FC<McpViewProps> = ({
   status,
   logs,
   collections,
+  workspaces,
+  activeWorkspaceId,
   stdioCommandExample,
   onToggleServer,
   onToggleTool,
   onToggleCollectionMcp,
+  onToggleWorkspaceMcp,
   onClearLogs,
   onRunSelfTest
 }) => {
   const [transportTab, setTransportTab] = useState<'http' | 'stdio'>('http')
   const [copiedTarget, setCopiedTarget] = useState<string | null>(null)
   const [selectedLogId, setSelectedLogId] = useState<string | null>(logs[0]?.id ?? null)
+
+  const excludedWsSet = useMemo(
+    () => new Set(config.mcpExcludedWorkspaceIds ?? []),
+    [config.mcpExcludedWorkspaceIds]
+  )
+  const activeWsName = useMemo(
+    () => workspaces.find((w) => w.id === activeWorkspaceId)?.name ?? '当前工作区',
+    [workspaces, activeWorkspaceId]
+  )
 
   const selectedLog = useMemo(
     () => logs.find((l) => l.id === selectedLogId) ?? logs[0] ?? null,
@@ -197,10 +213,74 @@ export const McpView: React.FC<McpViewProps> = ({
           </div>
         </div>
 
-        {/* 知识集隐私暴露边界与物理连接插孔 */}
+        {/* 多工作区路由门控 + 知识集隐私暴露边界与物理连接插孔 */}
         <div className="flex-1 overflow-y-auto px-4 py-3">
-          <div className="mb-2 text-[11px] font-medium text-[var(--wp-text-muted)]">
-            COLLECTION ACCESS GATES
+          <div className="mb-2 flex items-center justify-between text-[11px] font-medium text-[var(--wp-text-muted)]">
+            <span>WORKSPACE ROUTING</span>
+            <span className="font-mono tabular-nums">
+              {workspaces.filter((w) => !excludedWsSet.has(w.id)).length}/{workspaces.length} ON
+            </span>
+          </div>
+          <div className="mb-4 space-y-1.5">
+            {workspaces.map((ws) => {
+              const exposed = !excludedWsSet.has(ws.id)
+              const isReadOnlyRemote =
+                ws.kind === 'team' &&
+                !ws.isSelfHosted &&
+                ws.myRole !== 'owner' &&
+                ws.myRole !== 'admin'
+              return (
+                <label
+                  key={ws.id}
+                  title={
+                    isReadOnlyRemote
+                      ? `${ws.name}（远端项目组 · 仅开放检索读取，MCP 写入受 RBAC 保护）`
+                      : `${ws.name}（${ws.kind === 'personal' ? '个人空间' : '项目组'} · ${ws.docCount} 篇文档）`
+                  }
+                  className="flex cursor-pointer items-center justify-between gap-2 rounded-md border border-[var(--wp-border-soft)] bg-[var(--wp-elevated)] px-2.5 py-1.5 text-[12px] text-[var(--wp-text-secondary)] shadow-2xs transition hover:border-[var(--wp-border-strong)]"
+                >
+                  <span className="flex min-w-0 items-center gap-2">
+                    <span
+                      className="h-2 w-2 shrink-0 rounded-full"
+                      style={{
+                        backgroundColor: exposed ? ws.color : 'var(--wp-text-faint)'
+                      }}
+                    />
+                    <span className="truncate font-medium text-[var(--wp-text-strong)]">
+                      {ws.name}
+                    </span>
+                    {ws.id === activeWorkspaceId && (
+                      <span className="shrink-0 rounded bg-[var(--wp-accent-soft)] px-1 py-0.5 font-mono text-[9px] text-[var(--wp-accent-text)]">
+                        当前
+                      </span>
+                    )}
+                    {isReadOnlyRemote && (
+                      <span className="shrink-0 rounded border border-[var(--wp-border)] px-1 py-0.5 font-mono text-[9px] text-[var(--wp-text-faint)]">
+                        RO
+                      </span>
+                    )}
+                  </span>
+                  <span className="flex shrink-0 items-center gap-1.5">
+                    <span className="font-mono text-[10px] text-[var(--wp-text-faint)] tabular-nums">
+                      {ws.docCount}
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={exposed}
+                      onChange={(e) => onToggleWorkspaceMcp(ws.id, e.target.checked)}
+                      className="accent-[var(--wp-accent)]"
+                    />
+                  </span>
+                </label>
+              )
+            })}
+          </div>
+
+          <div className="mb-2 flex items-center justify-between border-t border-[var(--wp-border)] pt-3 text-[11px] font-medium text-[var(--wp-text-muted)]">
+            <span>COLLECTION ACCESS GATES</span>
+            <span className="max-w-[110px] truncate font-mono text-[10px] text-[var(--wp-text-faint)]">
+              {activeWsName}
+            </span>
           </div>
           <div className="space-y-1.5">
             {collections.map((col) => (

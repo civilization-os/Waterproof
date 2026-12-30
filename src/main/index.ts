@@ -14,6 +14,8 @@ import {
   shell
 } from 'electron'
 import {
+  CreateChangeRequestInput,
+  CreateTeamWorkspaceInput,
   KnowledgeStore,
   LlamaInferenceHooks,
   McpServerConfig,
@@ -24,9 +26,26 @@ import {
   RagProfile,
   RagSearchOptions,
   ResolvedModelTierId,
+  ReviewChangeRequestInput,
   ThemePreference,
+  UpdateWorkspaceMetaInput,
+  WorkspaceManager,
+  WorkspaceRole,
+  createActiveStoreProxy,
   runAdvancedRagSearch
 } from '../core'
+import {
+  CollabHostServer,
+  CollabSyncClient,
+  LanDiscoveryService,
+  canApproveJoin,
+  canChangeMemberRole,
+  canDirectWrite,
+  canRemoveMember,
+  canReviewChangeRequests,
+  canSubmitContentCr,
+  canSubmitQualityFeedback
+} from '../collab'
 import { WaterproofMcpHttpServer } from '../mcp/httpServer'
 import { LlamaManager } from './llamaManager'
 import { AppUpdaterManager } from './updater'
@@ -35,6 +54,10 @@ let mainWindow: BrowserWindow | null = null
 let tray: Tray | null = null
 let isQuitting = false
 let hasShownTrayHint = false
+let workspaceManager!: WorkspaceManager
+let collabHost!: CollabHostServer
+let lanDiscovery!: LanDiscoveryService
+let syncClient!: CollabSyncClient
 let store!: KnowledgeStore
 let mcpHttp!: WaterproofMcpHttpServer
 let llamaManager!: LlamaManager
@@ -117,17 +140,28 @@ function collectFilesRecursively(dirPath: string, results: Array<{ path: string;
 
 function buildSnapshot() {
   const packagedCmd = path.join(process.resourcesPath, 'bin', 'waterproof-mcp.cmd')
+  const meta = workspaceManager.getActiveWorkspaceMeta()
+  const activeStore = workspaceManager.getActiveStore()
   return {
-    collections: store.getCollections(),
-    documents: store.getDocuments(),
-    constellation: store.getConstellation(),
-    totalChunks: store.getChunks().length,
-    trashCount: store.getTrash().length,
-    dataDir,
+    workspaceId: meta.id,
+    workspaceName: meta.name,
+    workspaceKind: meta.kind,
+    workspaceRole: meta.myRole,
+    revision: activeStore.getRevision(),
+    collections: activeStore.getCollections(),
+    documents: activeStore.getDocuments(),
+    constellation: activeStore.getConstellation(),
+    totalChunks: activeStore.getChunks().length,
+    trashCount: activeStore.getTrash().length,
+    dataDir: activeStore.getStorageDir(),
     stdioCommandExample: app.isPackaged
       ? `"${packagedCmd}"`
       : `pnpm --dir "${process.cwd()}" mcp:stdio`
   }
+}
+
+function emitWorkspacesChanged() {
+  mainWindow?.webContents.send('workspace:changed', workspaceManager.getWorkspaceListSnapshot())
 }
 
 function revealMainWindow(bringToFront = true) {
@@ -283,31 +317,369 @@ function setupTray() {
 }
 
 function registerIpcHandlers() {
+  ipcMain.handle('workspace:list', () => workspaceManager.getWorkspaceListSnapshot())
+
+  ipcMain.handle('workspace:switch', (_e, workspaceId: string) => {
+    workspaceManager.setActiveWorkspace(workspaceId)
+    const workspaces = workspaceManager.getWorkspaceListSnapshot()
+    const snapshot = buildSnapshot()
+    emitWorkspacesChanged()
+    return { workspaces, snapshot }
+  })
+
+  ipcMain.handle('workspace:create', (_e, input: CreateTeamWorkspaceInput) => {
+    const created = workspaceManager.createTeamWorkspace(input)
+    if (collabHost?.getStatus().running) {
+      workspaceManager.syncSelfHostedEndpoints(collabHost.getHostUrl())
+      lanDiscovery?.broadcastBeacons()
+    }
+    const workspaces = workspaceManager.getWorkspaceListSnapshot()
+    const snapshot = buildSnapshot()
+    emitWorkspacesChanged()
+    return { created, workspaces, snapshot }
+  })
+
+  ipcMain.handle(
+    'workspace:update',
+    (_e, workspaceId: string, patch: UpdateWorkspaceMetaInput) => {
+      workspaceManager.updateWorkspaceMeta(workspaceId, patch)
+      lanDiscovery?.broadcastBeacons()
+      const workspaces = workspaceManager.getWorkspaceListSnapshot()
+      emitWorkspacesChanged()
+      return workspaces
+    }
+  )
+
+  ipcMain.handle('workspace:delete', (_e, workspaceId: string) => {
+    syncClient?.disconnectSse(workspaceId)
+    const deleted = workspaceManager.deleteTeamWorkspace(workspaceId)
+    lanDiscovery?.broadcastBeacons()
+    const workspaces = workspaceManager.getWorkspaceListSnapshot()
+    const snapshot = buildSnapshot()
+    emitWorkspacesChanged()
+    return { deleted, workspaces, snapshot }
+  })
+
+  ipcMain.handle('workspace:getMembers', (_e, workspaceId?: string) =>
+    workspaceManager.listMembers(workspaceId)
+  )
+
+  ipcMain.handle('workspace:getOpLog', (_e, workspaceId?: string, limit?: number) =>
+    workspaceManager.getOpLog(workspaceId, limit)
+  )
+
+  ipcMain.handle('identity:get', () => workspaceManager.getIdentity())
+
+  ipcMain.handle(
+    'identity:update',
+    (_e, patch: { displayName?: string; avatarColor?: string }) => {
+      const updated = workspaceManager.updateIdentity(patch)
+      lanDiscovery?.broadcastBeacons()
+      emitWorkspacesChanged()
+      return updated
+    }
+  )
+
+  // ==================== 局域网发现 / 协同加入 / 成员 RBAC ====================
+  ipcMain.handle('collab:getHostStatus', () => collabHost.getStatus())
+
+  ipcMain.handle('collab:listDiscovered', () => lanDiscovery.listDiscovered())
+
+  ipcMain.handle('collab:refreshDiscovery', () => lanDiscovery.refreshNow())
+
+  ipcMain.handle('collab:probeEndpoint', (_e, input: string) => syncClient.probeEndpoint(input))
+
+  ipcMain.handle(
+    'collab:joinProject',
+    async (
+      _e,
+      input: { hostUrl: string; workspaceId: string; inviteCode?: string; message?: string }
+    ) => {
+      const result = await syncClient.joinProject(input)
+      const workspaces = workspaceManager.getWorkspaceListSnapshot()
+      emitWorkspacesChanged()
+      if (result.status === 'joined') {
+        const snapshot = buildSnapshot()
+        mainWindow?.webContents.send('kb:changed')
+        return { result, workspaces, snapshot }
+      }
+      return { result, workspaces }
+    }
+  )
+
+  ipcMain.handle('collab:syncWorkspace', (_e, workspaceId: string) =>
+    syncClient.syncWorkspace(workspaceId)
+  )
+
+  ipcMain.handle('collab:leaveWorkspace', (_e, workspaceId: string) => {
+    syncClient.disconnectSse(workspaceId)
+    const left = workspaceManager.deleteTeamWorkspace(workspaceId)
+    const workspaces = workspaceManager.getWorkspaceListSnapshot()
+    const snapshot = buildSnapshot()
+    emitWorkspacesChanged()
+    return { left, workspaces, snapshot }
+  })
+
+  ipcMain.handle(
+    'collab:approveMember',
+    async (_e, workspaceId: string, memberId: string, role?: WorkspaceRole) => {
+      const meta = workspaceManager.getWorkspaceMeta(workspaceId)
+      if (!meta) throw new Error('Workspace not found')
+      if (!canApproveJoin(meta.myRole)) {
+        throw new Error('仅 Owner 或 Admin 可审批入组申请')
+      }
+      if (meta.isSelfHosted) {
+        const id = workspaceManager.getIdentity()
+        workspaceManager.approveHostMember(workspaceId, memberId, role ?? 'member', {
+          id: id.id,
+          name: id.displayName
+        })
+        collabHost.broadcastMembers(workspaceId)
+      } else {
+        await syncClient.remoteMemberAction(workspaceId, memberId, 'approve', { role })
+      }
+      const workspaces = workspaceManager.getWorkspaceListSnapshot()
+      emitWorkspacesChanged()
+      return { members: workspaceManager.listMembers(workspaceId), workspaces }
+    }
+  )
+
+  ipcMain.handle('collab:rejectMember', async (_e, workspaceId: string, memberId: string) => {
+    const meta = workspaceManager.getWorkspaceMeta(workspaceId)
+    if (!meta) throw new Error('Workspace not found')
+    if (!canApproveJoin(meta.myRole)) {
+      throw new Error('仅 Owner 或 Admin 可拒绝入组申请')
+    }
+    if (meta.isSelfHosted) {
+      const id = workspaceManager.getIdentity()
+      workspaceManager.rejectHostMember(workspaceId, memberId, {
+        id: id.id,
+        name: id.displayName
+      })
+      collabHost.broadcastMembers(workspaceId)
+    } else {
+      await syncClient.remoteMemberAction(workspaceId, memberId, 'reject')
+    }
+    const workspaces = workspaceManager.getWorkspaceListSnapshot()
+    emitWorkspacesChanged()
+    return { members: workspaceManager.listMembers(workspaceId), workspaces }
+  })
+
+  ipcMain.handle(
+    'collab:setMemberRole',
+    async (_e, workspaceId: string, memberId: string, role: WorkspaceRole) => {
+      const meta = workspaceManager.getWorkspaceMeta(workspaceId)
+      if (!meta) throw new Error('Workspace not found')
+      const target = meta.members.find((m) => m.memberId === memberId)
+      if (!target) throw new Error('Member not found')
+      if (!canChangeMemberRole(meta.myRole, target.role, role)) {
+        throw new Error('当前角色无权调整该成员角色')
+      }
+      if (meta.isSelfHosted) {
+        const id = workspaceManager.getIdentity()
+        workspaceManager.setHostMemberRole(workspaceId, memberId, role, {
+          id: id.id,
+          name: id.displayName
+        })
+        collabHost.broadcastMembers(workspaceId)
+      } else {
+        await syncClient.remoteMemberAction(workspaceId, memberId, 'role', { role })
+      }
+      const workspaces = workspaceManager.getWorkspaceListSnapshot()
+      emitWorkspacesChanged()
+      return { members: workspaceManager.listMembers(workspaceId), workspaces }
+    }
+  )
+
+  ipcMain.handle('collab:removeMember', async (_e, workspaceId: string, memberId: string) => {
+    const meta = workspaceManager.getWorkspaceMeta(workspaceId)
+    if (!meta) throw new Error('Workspace not found')
+    const target = meta.members.find((m) => m.memberId === memberId)
+    if (!target) throw new Error('Member not found')
+    if (!canRemoveMember(meta.myRole, target.role)) {
+      throw new Error('当前角色无权移除该成员')
+    }
+    if (meta.isSelfHosted) {
+      const id = workspaceManager.getIdentity()
+      workspaceManager.removeHostMember(workspaceId, memberId, {
+        id: id.id,
+        name: id.displayName
+      })
+      collabHost.broadcastMembers(workspaceId)
+    } else {
+      await syncClient.remoteMemberAction(workspaceId, memberId, 'remove')
+    }
+    const workspaces = workspaceManager.getWorkspaceListSnapshot()
+    emitWorkspacesChanged()
+    return { members: workspaceManager.listMembers(workspaceId), workspaces }
+  })
+
+  // ==================== 变更请求 (Content PR) 与 RAG 质量反馈 ====================
+  ipcMain.handle('cr:list', (_e, workspaceId?: string) =>
+    workspaceManager.listChangeRequests(workspaceId)
+  )
+
+  ipcMain.handle(
+    'cr:create',
+    async (_e, workspaceId: string, input: CreateChangeRequestInput) => {
+      const meta = workspaceManager.getWorkspaceMeta(workspaceId)
+      if (!meta || meta.kind !== 'team') {
+        throw new Error('仅团队项目组支持变更请求与质量反馈')
+      }
+      const allowed =
+        input.kind === 'quality_feedback'
+          ? canSubmitQualityFeedback(meta.myRole)
+          : canSubmitContentCr(meta.myRole)
+      if (!allowed) {
+        throw new Error('当前角色无权提交此类变更请求')
+      }
+
+      let cr
+      if (meta.isSelfHosted) {
+        const id = workspaceManager.getIdentity()
+        cr = workspaceManager.createHostChangeRequest(workspaceId, input, {
+          id: id.id,
+          name: id.displayName,
+          role: meta.myRole
+        })
+        collabHost.broadcastChangeRequests(workspaceId)
+      } else {
+        const res = await syncClient.remoteCreateChangeRequest(workspaceId, input)
+        cr = res.cr
+      }
+
+      const list = workspaceManager.listChangeRequests(workspaceId)
+      mainWindow?.webContents.send('cr:changed', { workspaceId, list })
+      const workspaces = workspaceManager.getWorkspaceListSnapshot()
+      emitWorkspacesChanged()
+      return { cr, workspaces }
+    }
+  )
+
+  ipcMain.handle('cr:comment', async (_e, workspaceId: string, crId: string, body: string) => {
+    const meta = workspaceManager.getWorkspaceMeta(workspaceId)
+    if (!meta || meta.kind !== 'team') throw new Error('Workspace not found')
+    let cr
+    if (meta.isSelfHosted) {
+      const id = workspaceManager.getIdentity()
+      cr = workspaceManager.addHostChangeRequestComment(workspaceId, crId, body, {
+        id: id.id,
+        name: id.displayName,
+        role: meta.myRole
+      })
+      collabHost.broadcastChangeRequests(workspaceId)
+    } else {
+      const res = await syncClient.remoteCommentChangeRequest(workspaceId, crId, body)
+      cr = res.cr
+    }
+    const list = workspaceManager.listChangeRequests(workspaceId)
+    mainWindow?.webContents.send('cr:changed', { workspaceId, list })
+    return { cr, list }
+  })
+
+  ipcMain.handle(
+    'cr:review',
+    async (_e, workspaceId: string, crId: string, input: ReviewChangeRequestInput) => {
+      const meta = workspaceManager.getWorkspaceMeta(workspaceId)
+      if (!meta || meta.kind !== 'team') throw new Error('Workspace not found')
+      if (!canReviewChangeRequests(meta.myRole)) {
+        throw new Error('仅 Owner 或 Admin 可审核与合并变更请求')
+      }
+
+      let cr
+      if (meta.isSelfHosted) {
+        const id = workspaceManager.getIdentity()
+        cr = await workspaceManager.reviewHostChangeRequest(
+          workspaceId,
+          crId,
+          input,
+          { id: id.id, name: id.displayName, role: meta.myRole },
+          (texts) => llamaManager.embedTexts(texts)
+        )
+        collabHost.broadcastChangeRequests(workspaceId)
+      } else {
+        const res = await syncClient.remoteReviewChangeRequest(workspaceId, crId, input)
+        cr = res.cr
+      }
+
+      const list = workspaceManager.listChangeRequests(workspaceId)
+      mainWindow?.webContents.send('cr:changed', { workspaceId, list })
+      if (input.action === 'merge') {
+        mainWindow?.webContents.send('kb:changed')
+      }
+      const workspaces = workspaceManager.getWorkspaceListSnapshot()
+      emitWorkspacesChanged()
+      return { cr, list, workspaces, snapshot: buildSnapshot() }
+    }
+  )
+
   ipcMain.handle('kb:getSnapshot', () => buildSnapshot())
 
   ipcMain.handle('kb:getDocChunks', (_e, docId: string) => store.getChunks(docId))
 
   ipcMain.handle(
     'kb:createCollection',
-    (_e, name: string, description?: string, mcpExposed?: boolean) =>
-      store.createCollection(name, description, mcpExposed)
+    async (_e, name: string, description?: string, mcpExposed?: boolean) => {
+      const meta = workspaceManager.getActiveWorkspaceMeta()
+      if (meta.kind === 'team' && !meta.isSelfHosted) {
+        if (!canDirectWrite(meta.myRole)) {
+          throw new Error('普通成员不可直接创建项目组知识集')
+        }
+        const col = await syncClient.remoteCreateCollection(meta.id, name, description, mcpExposed)
+        emitWorkspacesChanged()
+        return col
+      }
+      const res = store.createCollection(name, description, mcpExposed)
+      emitWorkspacesChanged()
+      return res
+    }
   )
 
-  ipcMain.handle('kb:deleteCollection', (_e, collectionId: string) =>
-    store.deleteCollection(collectionId)
-  )
+  ipcMain.handle('kb:deleteCollection', async (_e, collectionId: string) => {
+    const meta = workspaceManager.getActiveWorkspaceMeta()
+    if (meta.kind === 'team' && !meta.isSelfHosted) {
+      if (!canDirectWrite(meta.myRole)) {
+        throw new Error('普通成员不可直接删除项目组知识集')
+      }
+      const res = await syncClient.remoteDeleteCollection(meta.id, collectionId)
+      emitWorkspacesChanged()
+      return res
+    }
+    const res = store.deleteCollection(collectionId)
+    emitWorkspacesChanged()
+    return res
+  })
 
-  ipcMain.handle('kb:createFolder', (_e, collectionId: string, folderPath: string) =>
-    store.createFolder(collectionId, folderPath)
-  )
+  ipcMain.handle('kb:createFolder', async (_e, collectionId: string, folderPath: string) => {
+    const meta = workspaceManager.getActiveWorkspaceMeta()
+    if (meta.kind === 'team' && !meta.isSelfHosted) {
+      if (!canDirectWrite(meta.myRole)) throw new Error('普通成员不可直接创建目录')
+      return syncClient.remoteCreateFolder(meta.id, collectionId, folderPath)
+    }
+    return store.createFolder(collectionId, folderPath)
+  })
 
-  ipcMain.handle('kb:deleteFolder', (_e, collectionId: string, folderPath: string) =>
-    store.deleteFolder(collectionId, folderPath)
-  )
+  ipcMain.handle('kb:deleteFolder', async (_e, collectionId: string, folderPath: string) => {
+    const meta = workspaceManager.getActiveWorkspaceMeta()
+    if (meta.kind === 'team' && !meta.isSelfHosted) {
+      if (!canDirectWrite(meta.myRole)) throw new Error('普通成员不可直接删除目录')
+      const res = await syncClient.remoteDeleteFolder(meta.id, collectionId, folderPath)
+      emitWorkspacesChanged()
+      return res
+    }
+    const res = store.deleteFolder(collectionId, folderPath)
+    emitWorkspacesChanged()
+    return res
+  })
 
-  ipcMain.handle('kb:moveDocument', (_e, docId: string, targetFolderPath: string) =>
-    store.moveDocument(docId, targetFolderPath)
-  )
+  ipcMain.handle('kb:moveDocument', async (_e, docId: string, targetFolderPath: string) => {
+    const meta = workspaceManager.getActiveWorkspaceMeta()
+    if (meta.kind === 'team' && !meta.isSelfHosted) {
+      if (!canDirectWrite(meta.myRole)) throw new Error('普通成员不可直接移动文档')
+      return syncClient.remoteMoveDocument(meta.id, docId, targetFolderPath)
+    }
+    return store.moveDocument(docId, targetFolderPath)
+  })
 
   ipcMain.handle('kb:toggleCollectionMcp', (_e, collectionId: string, exposed: boolean) =>
     store.setCollectionMcpExposed(collectionId, exposed)
@@ -325,11 +697,21 @@ function registerIpcHandlers() {
         content: string
       }
     ) => {
+      const meta = workspaceManager.getActiveWorkspaceMeta()
+      if (meta.kind === 'team' && !meta.isSelfHosted) {
+        if (!canDirectWrite(meta.myRole)) {
+          throw new Error('普通成员不可直接覆盖主库文档，请通过变更请求提交修订')
+        }
+        const res = await syncClient.remoteUpsertDocument(meta.id, input)
+        emitWorkspacesChanged()
+        return res
+      }
       const res = await store.batchUpsertDocumentsAsync(
         [input],
         (texts) => llamaManager.embedTexts(texts)
       )
       const doc = res.documents[0]
+      emitWorkspacesChanged()
       return {
         document: doc,
         chunks: store.getChunks(doc.id)
@@ -337,7 +719,20 @@ function registerIpcHandlers() {
     }
   )
 
-  ipcMain.handle('kb:deleteDocument', (_e, docId: string) => store.deleteDocument(docId))
+  ipcMain.handle('kb:deleteDocument', async (_e, docId: string) => {
+    const meta = workspaceManager.getActiveWorkspaceMeta()
+    if (meta.kind === 'team' && !meta.isSelfHosted) {
+      if (!canDirectWrite(meta.myRole)) {
+        throw new Error('普通成员不可直接删除主库文档，请通过变更请求提交删除提案')
+      }
+      const ok = await syncClient.remoteDeleteDocument(meta.id, docId)
+      if (ok) emitWorkspacesChanged()
+      return ok
+    }
+    const ok = store.deleteDocument(docId)
+    if (ok) emitWorkspacesChanged()
+    return ok
+  })
 
   ipcMain.handle(
     'kb:importFilesDialog',
@@ -361,6 +756,7 @@ function registerIpcHandlers() {
       if (res.importedCount > 0 && llamaManager.resolveActiveModelPath('embedding')) {
         await store.reindexAllVectors((texts) => llamaManager.embedTexts(texts))
       }
+      if (res.importedCount > 0) emitWorkspacesChanged()
       return res
     }
   )
@@ -385,17 +781,20 @@ function registerIpcHandlers() {
       if (res.importedCount > 0 && llamaManager.resolveActiveModelPath('embedding')) {
         await store.reindexAllVectors((texts) => llamaManager.embedTexts(texts))
       }
+      if (res.importedCount > 0) emitWorkspacesChanged()
       return res
     }
   )
 
   ipcMain.handle('kb:resetDemoData', () => {
     store.seedDemoData()
+    emitWorkspacesChanged()
     return buildSnapshot()
   })
 
   ipcMain.handle('kb:clearAllData', () => {
     store.clearAllKnowledgeData()
+    emitWorkspacesChanged()
     return buildSnapshot()
   })
 
@@ -405,6 +804,7 @@ function registerIpcHandlers() {
     const res = store.restoreTrashItem(trashId)
     if (res.restored) {
       mainWindow?.webContents.send('kb:changed')
+      emitWorkspacesChanged()
     }
     return res
   })
@@ -659,7 +1059,8 @@ if (app.isPackaged) {
 app.whenReady().then(async () => {
   if (!gotSingleInstanceLock) return
   dataDir = process.env.WATERPROOF_DATA_DIR || path.join(app.getPath('appData'), 'waterproof-kb')
-  store = new KnowledgeStore(dataDir, { seedIfEmpty: true })
+  workspaceManager = new WorkspaceManager(dataDir, { seedIfEmpty: true })
+  store = createActiveStoreProxy(() => workspaceManager.getActiveStore())
   await applyNetworkProxy(store.getMcpConfig())
 
   llamaManager = new LlamaManager(store, dataDir, {
@@ -688,6 +1089,26 @@ app.whenReady().then(async () => {
   appUpdater.init()
 
   mcpHttp = new WaterproofMcpHttpServer(store, {
+    workspaceProvider: () =>
+      workspaceManager.getWorkspaceListSnapshot().workspaces.map((ws) => ({
+        id: ws.id,
+        name: ws.name,
+        kind: ws.kind,
+        role: ws.myRole,
+        isSelfHosted: ws.isSelfHosted,
+        store: workspaceManager.getStore(ws.id)
+      })),
+    activeWorkspaceProvider: () => {
+      const active = workspaceManager.getActiveWorkspaceMeta()
+      return {
+        id: active.id,
+        name: active.name,
+        kind: active.kind,
+        role: active.myRole,
+        isSelfHosted: active.isSelfHosted,
+        store: workspaceManager.getStore(active.id)
+      }
+    },
     onLog: (log) => {
       mainWindow?.webContents.send('mcp:log-added', log)
       if (
@@ -711,9 +1132,72 @@ app.whenReady().then(async () => {
     inference: buildInferenceHooks()
   })
 
+  collabHost = new CollabHostServer(workspaceManager, {
+    port: Number(process.env.WATERPROOF_COLLAB_PORT || (store.getMcpConfig().port || 3344) + 1),
+    embedBatch: (texts) => llamaManager.embedTexts(texts),
+    onWorkspaceMutated: (workspaceId) => {
+      emitWorkspacesChanged()
+      if (workspaceManager.getActiveWorkspaceId() === workspaceId) {
+        mainWindow?.webContents.send('kb:changed')
+      }
+    },
+    onChangeRequestsMutated: (workspaceId) => {
+      mainWindow?.webContents.send('cr:changed', {
+        workspaceId,
+        list: workspaceManager.listChangeRequests(workspaceId)
+      })
+    },
+    onStatusChanged: (status) => {
+      mainWindow?.webContents.send('collab:host-status-changed', status)
+    }
+  })
+
+  syncClient = new CollabSyncClient(workspaceManager, {
+    embedBatch: (texts) => llamaManager.embedTexts(texts),
+    onWorkspaceDataChanged: (workspaceId) => {
+      if (workspaceManager.getActiveWorkspaceId() === workspaceId) {
+        mainWindow?.webContents.send('kb:changed')
+      }
+      emitWorkspacesChanged()
+    },
+    onWorkspaceMetaChanged: () => {
+      emitWorkspacesChanged()
+    },
+    onChangeRequestsChanged: (workspaceId, list) => {
+      mainWindow?.webContents.send('cr:changed', { workspaceId, list })
+    }
+  })
+
+  lanDiscovery = new LanDiscoveryService({
+    port: Number(process.env.WATERPROOF_DISCOVERY_PORT || 41234),
+    getSelfMemberId: () => workspaceManager.getIdentity().id,
+    getHostedBeacons: () =>
+      collabHost.getStatus().running
+        ? workspaceManager.listDiscoverableBeacons(collabHost.getHostUrl())
+        : [],
+    isAlreadyJoined: (workspaceId) => Boolean(workspaceManager.getWorkspaceMeta(workspaceId)),
+    onDiscoveredChanged: (beacons) => {
+      mainWindow?.webContents.send('collab:discovered-changed', beacons)
+    }
+  })
+
   registerIpcHandlers()
   createWindow()
   setupTray()
+
+  // 后台启动协同主机、局域网 UDP 发现及已加入远端空间的 SSE 实时同步
+  collabHost
+    .start()
+    .then(async () => {
+      const ok = await lanDiscovery.start()
+      collabHost.setLanDiscoveryActive(ok)
+      syncClient.startAllRemoteConnections()
+      emitWorkspacesChanged()
+    })
+    .catch(() => {
+      // 端口冲突时不阻塞主窗口启动，仍保持已加入远端空间同步
+      syncClient.startAllRemoteConnections()
+    })
 
   // 后台异步初始化 llama.cpp 与本机 GPU/硬件画像，不阻塞窗口首屏
   llamaManager.init().catch(() => {})
@@ -744,6 +1228,9 @@ app.whenReady().then(async () => {
 
 app.on('before-quit', async () => {
   isQuitting = true
+  lanDiscovery?.stop()
+  syncClient?.dispose()
+  await collabHost?.stop().catch(() => {})
   await mcpHttp?.stop().catch(() => {})
   await llamaManager?.dispose().catch(() => {})
 })

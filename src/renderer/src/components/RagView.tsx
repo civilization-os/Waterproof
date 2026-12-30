@@ -7,19 +7,40 @@ import {
   Send,
   X,
   SlidersHorizontal,
-  Save
+  Save,
+  MessageSquareWarning,
+  CheckCircle2
 } from 'lucide-react'
-import type { Collection, RagResultItem, RagSearchResponse } from '@core/types'
+import type {
+  Collection,
+  CreateChangeRequestInput,
+  QualityIssueCategory,
+  RagResultItem,
+  RagSearchResponse,
+  WorkspaceKind
+} from '@core/types'
 import { MarkdownRenderer } from './MarkdownRenderer'
 
 interface RagViewProps {
   collections: Collection[]
+  workspaceKind?: WorkspaceKind
   initialQuery?: string
   initialFocusNode?: { id: string; label: string } | null
   onClearFocusNode: () => void
   onSendAsMcpSelfTest: (query: string) => Promise<void>
+  onSubmitQualityFeedback?: (input: CreateChangeRequestInput) => Promise<void>
+  onJumpToChanges?: () => void
   onOpenDocument: (docId: string) => void
 }
+
+const FEEDBACK_CATEGORIES: Array<{ value: QualityIssueCategory; label: string }> = [
+  { value: 'missing_knowledge', label: '缺失知识' },
+  { value: 'outdated_content', label: '内容过期 / 有误' },
+  { value: 'irrelevant_recall', label: '召回偏题' },
+  { value: 'bad_chunking', label: '切片太碎 / 截断' },
+  { value: 'disambiguation_error', label: '实体歧义错判' },
+  { value: 'other', label: '其他问题' }
+]
 
 const PRESET_QUERIES = [
   'token 刷新怎么处理？',
@@ -30,10 +51,13 @@ const PRESET_QUERIES = [
 
 export const RagView: React.FC<RagViewProps> = ({
   collections,
+  workspaceKind,
   initialQuery,
   initialFocusNode,
   onClearFocusNode,
   onSendAsMcpSelfTest,
+  onSubmitQualityFeedback,
+  onJumpToChanges,
   onOpenDocument
 }) => {
   const [query, setQuery] = useState(initialQuery || 'token 刷新怎么处理？')
@@ -52,6 +76,13 @@ export const RagView: React.FC<RagViewProps> = ({
   const [mcpSentNotice, setMcpSentNotice] = useState(false)
   const [profileSavedNotice, setProfileSavedNotice] = useState(false)
   const [profileLoaded, setProfileLoaded] = useState(false)
+  const [feedbackOpen, setFeedbackOpen] = useState(false)
+  const [feedbackCategory, setFeedbackCategory] =
+    useState<QualityIssueCategory>('irrelevant_recall')
+  const [feedbackExpectedDoc, setFeedbackExpectedDoc] = useState('')
+  const [feedbackNote, setFeedbackNote] = useState('')
+  const [feedbackBusy, setFeedbackBusy] = useState(false)
+  const [feedbackDone, setFeedbackDone] = useState(false)
 
   useEffect(() => {
     let cancelled = false
@@ -167,6 +198,65 @@ export const RagView: React.FC<RagViewProps> = ({
     setTimeout(() => setMcpSentNotice(false), 2000)
   }
 
+  const handleSubmitFeedback = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!response || !onSubmitQualityFeedback) return
+    setFeedbackBusy(true)
+    try {
+      const selectedEntity =
+        response.disambiguation.candidates.find(
+          (c) => c.entityId === response.disambiguation.selectedEntityId
+        )?.label ?? null
+      const categoryLabel =
+        FEEDBACK_CATEGORIES.find((c) => c.value === feedbackCategory)?.label ?? '效果不佳'
+
+      await onSubmitQualityFeedback({
+        kind: 'quality_feedback',
+        title: `[RAG ${categoryLabel}] ${response.query.slice(0, 60)}`,
+        description:
+          feedbackNote.trim() ||
+          `成员反馈检索「${response.query}」存在「${categoryLabel}」问题，请管理员复现并优化文档或参数。`,
+        qualitySnapshot: {
+          query: response.query,
+          category: feedbackCategory,
+          expectedDocHint: feedbackExpectedDoc.trim() || undefined,
+          selectedEntityLabel: selectedEntity,
+          ambiguousTerms: response.disambiguation.ambiguousTerms,
+          rerankModel: response.stats.rerankModel,
+          latencyMs: response.stats.latencyMs,
+          topResults: response.results.slice(0, 5).map((r) => ({
+            docId: r.chunk.docId,
+            docTitle: r.chunk.docTitle,
+            docPath: r.chunk.docPath,
+            headingPath: r.chunk.headingPath,
+            snippet: r.chunk.content.replace(/\s+/g, ' ').trim().slice(0, 220),
+            bm25Score: r.bm25Score,
+            vectorScore: r.vectorScore,
+            graphScore: r.graphScore,
+            rerankScore: r.rerankScore,
+            rankDelta: r.rankDelta
+          })),
+          profileSnapshot: {
+            bm25Weight,
+            vectorWeight,
+            graphWeight,
+            rerankWeight,
+            enableDisambiguation,
+            enableGraphExpansion,
+            enableRerank
+          }
+        }
+      })
+      setFeedbackDone(true)
+      setFeedbackNote('')
+      setFeedbackExpectedDoc('')
+      setFeedbackOpen(false)
+      setTimeout(() => setFeedbackDone(false), 5000)
+    } finally {
+      setFeedbackBusy(false)
+    }
+  }
+
   return (
     <div className="flex h-full min-h-0 flex-col bg-[var(--wp-canvas)]">
       {/* 顶部极简搜索与流水线控制区 */}
@@ -210,7 +300,101 @@ export const RagView: React.FC<RagViewProps> = ({
           >
             {loading ? '检索中...' : '执行多阶段检索'}
           </button>
+
+          {workspaceKind === 'team' && onSubmitQualityFeedback && response && (
+            <button
+              type="button"
+              onClick={() => setFeedbackOpen((v) => !v)}
+              className={`flex items-center gap-1.5 rounded-lg border px-3 py-2 text-[12px] font-medium transition ${
+                feedbackOpen
+                  ? 'border-amber-500/60 bg-amber-500/15 text-amber-400'
+                  : 'border-amber-500/35 bg-amber-500/8 text-amber-400 hover:bg-amber-500/15'
+              }`}
+            >
+              <MessageSquareWarning className="h-3.5 w-3.5" />
+              <span>反馈效果不佳</span>
+            </button>
+          )}
         </form>
+
+        {feedbackDone && (
+          <div className="mt-2.5 flex items-center justify-between rounded-lg border border-[var(--wp-emerald)]/35 bg-[var(--wp-emerald-soft)] px-3 py-2 text-[12px] text-[var(--wp-emerald-text)]">
+            <span className="flex items-center gap-1.5">
+              <CheckCircle2 className="h-3.5 w-3.5" />
+              <span>已打包本次查询与 Top-K 召回现场快照提交给项目组管理员</span>
+            </span>
+            {onJumpToChanges && (
+              <button
+                type="button"
+                onClick={onJumpToChanges}
+                className="rounded bg-[var(--wp-elevated)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--wp-text-strong)] hover:opacity-90"
+              >
+                去治理台查看
+              </button>
+            )}
+          </div>
+        )}
+
+        {feedbackOpen && response && (
+          <form
+            onSubmit={handleSubmitFeedback}
+            className="mt-3 space-y-2.5 rounded-xl border border-amber-500/35 bg-amber-500/5 p-3.5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
+              <span className="font-medium text-amber-400">
+                提报 RAG 质量问题（自动附带 Query、消歧结果与 Top-{response.results.length} 召回分数快照）
+              </span>
+              <button
+                type="button"
+                onClick={() => setFeedbackOpen(false)}
+                className="text-[11px] text-[var(--wp-text-muted)] hover:text-[var(--wp-text-strong)]"
+              >
+                收起
+              </button>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {FEEDBACK_CATEGORIES.map((c) => (
+                <button
+                  key={c.value}
+                  type="button"
+                  onClick={() => setFeedbackCategory(c.value)}
+                  className={`rounded-md border px-2.5 py-1 text-[11px] transition ${
+                    feedbackCategory === c.value
+                      ? 'border-amber-500 bg-amber-500/20 font-medium text-amber-300'
+                      : 'border-[var(--wp-border)] bg-[var(--wp-canvas)] text-[var(--wp-text-muted)] hover:text-[var(--wp-text)]'
+                  }`}
+                >
+                  {c.label}
+                </button>
+              ))}
+            </div>
+            <div className="grid gap-2 md:grid-cols-2">
+              <input
+                type="text"
+                value={feedbackExpectedDoc}
+                onChange={(e) => setFeedbackExpectedDoc(e.target.value)}
+                placeholder="期望命中的文档路径或缺失知识点（可选）"
+                className="rounded-lg border border-[var(--wp-border)] bg-[var(--wp-canvas)] px-3 py-1.5 text-[12px] text-[var(--wp-text-strong)] outline-none focus:border-amber-500"
+              />
+              <input
+                type="text"
+                value={feedbackNote}
+                onChange={(e) => setFeedbackNote(e.target.value)}
+                placeholder="补充说明：为什么觉得本次检索效果不好？"
+                className="rounded-lg border border-[var(--wp-border)] bg-[var(--wp-canvas)] px-3 py-1.5 text-[12px] text-[var(--wp-text-strong)] outline-none focus:border-amber-500"
+              />
+            </div>
+            <div className="flex justify-end">
+              <button
+                type="submit"
+                disabled={feedbackBusy}
+                className="rounded-lg bg-amber-500 px-3.5 py-1.5 text-[12px] font-medium text-[#1b1304] transition hover:opacity-90 disabled:opacity-50"
+              >
+                {feedbackBusy ? '提交中...' : '打包现场并提交反馈'}
+              </button>
+            </div>
+          </form>
+        )}
 
         {/* 快捷测试问题与阶段开关 */}
         <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-[11.5px]">

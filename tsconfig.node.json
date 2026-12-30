@@ -21,6 +21,7 @@
     "src/main/**/*",
     "src/preload/**/*",
     "src/core/**/*",
+    "src/collab/**/*",
     "src/mcp/**/*",
     "tests/**/*"
   ]

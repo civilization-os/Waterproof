@@ -1,7 +1,7 @@
 {
   "name": "waterproof",
-  "version": "1.1.1",
-  "description": "本地知识库与标准 MCP 服务端桌面应用（支持知识星图、意图消歧与多阶段 RAG 重排序）",
+  "version": "2.0.0",
+  "description": "本地与多工作区协同知识库及 MCP 服务端桌面应用（支持局域网/跨网段项目组、RBAC 治理、变更提案、知识星图与高级 RAG）",
   "main": "./out/main/index.js",
   "author": "Waterproof",
   "license": "MIT",

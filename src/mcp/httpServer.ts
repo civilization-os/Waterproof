@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import { KnowledgeStore, LlamaInferenceHooks, McpCallLog, McpServerStatus } from '../core'
-import { createWaterproofMcpServer } from './serverFactory'
+import { createWaterproofMcpServer, McpWorkspaceEntry } from './serverFactory'
 
 interface SessionEntry {
   server: McpServer
@@ -13,7 +13,7 @@ interface SessionEntry {
 
 /**
  * Electron 主进程内嵌的本地 Streamable HTTP / SSE MCP Server。
- * 默认仅绑定 127.0.0.1 回环地址，支持多会话管理与实时调用日志回调。
+ * 默认仅绑定 127.0.0.1 回环地址，支持多会话管理、多工作区聚合路由与实时调用日志回调。
  */
 export class WaterproofMcpHttpServer {
   private httpServer: http.Server | null = null
@@ -22,6 +22,8 @@ export class WaterproofMcpHttpServer {
   private onLogCallback?: (log: McpCallLog) => void
   private onStatusChange?: (status: McpServerStatus) => void
   private inference?: LlamaInferenceHooks
+  private workspaceProvider?: () => McpWorkspaceEntry[]
+  private activeWorkspaceProvider?: () => McpWorkspaceEntry | undefined
 
   constructor(
     private readonly store: KnowledgeStore,
@@ -29,11 +31,15 @@ export class WaterproofMcpHttpServer {
       onLog?: (log: McpCallLog) => void
       onStatusChange?: (status: McpServerStatus) => void
       inference?: LlamaInferenceHooks
+      workspaceProvider?: () => McpWorkspaceEntry[]
+      activeWorkspaceProvider?: () => McpWorkspaceEntry | undefined
     }
   ) {
     this.onLogCallback = callbacks?.onLog
     this.onStatusChange = callbacks?.onStatusChange
     this.inference = callbacks?.inference
+    this.workspaceProvider = callbacks?.workspaceProvider
+    this.activeWorkspaceProvider = callbacks?.activeWorkspaceProvider
     const cfg = this.store.getMcpConfig()
     this.status = {
       running: false,
@@ -165,6 +171,8 @@ export class WaterproofMcpHttpServer {
           let transport!: StreamableHTTPServerTransport
           const mcpServer = createWaterproofMcpServer({
             store: this.store,
+            workspaceProvider: this.workspaceProvider,
+            activeWorkspaceProvider: this.activeWorkspaceProvider,
             transportKind: 'http',
             clientNameProvider: () => clientLabel,
             onLog: this.onLogCallback,

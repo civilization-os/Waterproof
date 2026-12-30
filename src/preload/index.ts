@@ -1,11 +1,77 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type {
+  ChangeRequest,
+  CollabHostStatus,
+  DiscoveredProjectBeacon,
   McpCallLog,
   McpServerStatus,
-  WaterproofApi
+  WaterproofApi,
+  WorkspaceListSnapshot
 } from '../core/types'
 
 const api: WaterproofApi = {
+  workspace: {
+    list: () => ipcRenderer.invoke('workspace:list'),
+    switch: (workspaceId) => ipcRenderer.invoke('workspace:switch', workspaceId),
+    create: (input) => ipcRenderer.invoke('workspace:create', input),
+    update: (workspaceId, patch) => ipcRenderer.invoke('workspace:update', workspaceId, patch),
+    delete: (workspaceId) => ipcRenderer.invoke('workspace:delete', workspaceId),
+    getMembers: (workspaceId) => ipcRenderer.invoke('workspace:getMembers', workspaceId),
+    getOpLog: (workspaceId, limit) => ipcRenderer.invoke('workspace:getOpLog', workspaceId, limit),
+    onChanged: (cb) => {
+      const listener = (_: Electron.IpcRendererEvent, payload: WorkspaceListSnapshot) => cb(payload)
+      ipcRenderer.on('workspace:changed', listener)
+      return () => ipcRenderer.removeListener('workspace:changed', listener)
+    }
+  },
+  identity: {
+    get: () => ipcRenderer.invoke('identity:get'),
+    update: (patch) => ipcRenderer.invoke('identity:update', patch)
+  },
+  collab: {
+    getHostStatus: () => ipcRenderer.invoke('collab:getHostStatus'),
+    listDiscovered: () => ipcRenderer.invoke('collab:listDiscovered'),
+    refreshDiscovery: () => ipcRenderer.invoke('collab:refreshDiscovery'),
+    probeEndpoint: (input) => ipcRenderer.invoke('collab:probeEndpoint', input),
+    joinProject: (input) => ipcRenderer.invoke('collab:joinProject', input),
+    syncWorkspace: (workspaceId) => ipcRenderer.invoke('collab:syncWorkspace', workspaceId),
+    leaveWorkspace: (workspaceId) => ipcRenderer.invoke('collab:leaveWorkspace', workspaceId),
+    approveMember: (workspaceId, memberId, role) =>
+      ipcRenderer.invoke('collab:approveMember', workspaceId, memberId, role),
+    rejectMember: (workspaceId, memberId) =>
+      ipcRenderer.invoke('collab:rejectMember', workspaceId, memberId),
+    setMemberRole: (workspaceId, memberId, role) =>
+      ipcRenderer.invoke('collab:setMemberRole', workspaceId, memberId, role),
+    removeMember: (workspaceId, memberId) =>
+      ipcRenderer.invoke('collab:removeMember', workspaceId, memberId),
+    onDiscoveredChanged: (cb) => {
+      const listener = (_: Electron.IpcRendererEvent, beacons: DiscoveredProjectBeacon[]) =>
+        cb(beacons)
+      ipcRenderer.on('collab:discovered-changed', listener)
+      return () => ipcRenderer.removeListener('collab:discovered-changed', listener)
+    },
+    onHostStatusChanged: (cb) => {
+      const listener = (_: Electron.IpcRendererEvent, status: CollabHostStatus) => cb(status)
+      ipcRenderer.on('collab:host-status-changed', listener)
+      return () => ipcRenderer.removeListener('collab:host-status-changed', listener)
+    }
+  },
+  cr: {
+    list: (workspaceId) => ipcRenderer.invoke('cr:list', workspaceId),
+    create: (workspaceId, input) => ipcRenderer.invoke('cr:create', workspaceId, input),
+    comment: (workspaceId, crId, body) =>
+      ipcRenderer.invoke('cr:comment', workspaceId, crId, body),
+    review: (workspaceId, crId, input) =>
+      ipcRenderer.invoke('cr:review', workspaceId, crId, input),
+    onChanged: (cb) => {
+      const listener = (
+        _: Electron.IpcRendererEvent,
+        payload: { workspaceId: string; list: ChangeRequest[] }
+      ) => cb(payload)
+      ipcRenderer.on('cr:changed', listener)
+      return () => ipcRenderer.removeListener('cr:changed', listener)
+    }
+  },
   kb: {
     getSnapshot: () => ipcRenderer.invoke('kb:getSnapshot'),
     getDocChunks: (docId) => ipcRenderer.invoke('kb:getDocChunks', docId),

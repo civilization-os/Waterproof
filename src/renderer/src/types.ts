@@ -6,4 +6,13 @@ declare global {
   }
 }
 
-export type ActiveTab = 'documents' | 'constellation' | 'rag' | 'models' | 'mcp' | 'settings'
+export type ActiveTab =
+  | 'documents'
+  | 'constellation'
+  | 'rag'
+  | 'changes'
+  | 'members'
+  | 'discover'
+  | 'models'
+  | 'mcp'
+  | 'settings'

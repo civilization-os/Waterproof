@@ -10,6 +10,8 @@ import {
   RagProfile,
   RecallEvalCase,
   UpsertDocumentInput,
+  WorkspaceKind,
+  WorkspaceRole,
   evaluateRagRecall,
   expandConstellationNeighborhood,
   runAdvancedRagSearch,
@@ -17,8 +19,19 @@ import {
   slugEntityId
 } from '../core'
 
+export interface McpWorkspaceEntry {
+  id: string
+  name: string
+  kind: WorkspaceKind
+  role: WorkspaceRole
+  isSelfHosted: boolean
+  store: KnowledgeStore
+}
+
 export interface McpFactoryOptions {
   store: KnowledgeStore
+  workspaceProvider?: () => McpWorkspaceEntry[]
+  activeWorkspaceProvider?: () => McpWorkspaceEntry | undefined
   transportKind: 'http' | 'stdio'
   clientNameProvider?: () => string
   onLog?: (log: McpCallLog) => void
@@ -39,16 +52,23 @@ function buildSnippet(text: string, maxChars = 200): { snippet: string; truncate
 }
 
 /**
- * 构建绑定到指定 KnowledgeStore 的标准 MCP Server 实例。
- * 所有工具均校验桌面端设置的启用开关与知识集暴露白名单。
+ * 构建绑定到指定 KnowledgeStore（及可选多工作区聚合提供器）的标准 MCP Server 实例。
+ * 所有工具均校验桌面端设置的启用开关、工作区暴露开关、知识集暴露白名单与角色写权限。
  */
 export function createWaterproofMcpServer(options: McpFactoryOptions): McpServer {
-  const { store, transportKind, onLog, reloadBeforeRead = false } = options
+  const {
+    store,
+    workspaceProvider,
+    activeWorkspaceProvider,
+    transportKind,
+    onLog,
+    reloadBeforeRead = false
+  } = options
 
   const server = new McpServer(
     {
       name: 'waterproof-kb',
-      version: '1.0.0'
+      version: '2.0.0'
     },
     {
       capabilities: {
@@ -57,6 +77,32 @@ export function createWaterproofMcpServer(options: McpFactoryOptions): McpServer
       }
     }
   )
+
+  const resolveExposedWorkspaces = (requestedIds?: string[]): McpWorkspaceEntry[] => {
+    if (!workspaceProvider) return []
+    const cfg = store.getMcpConfig()
+    const excluded = new Set(cfg.mcpExcludedWorkspaceIds ?? [])
+    let entries = workspaceProvider().filter((w) => !excluded.has(w.id))
+    if (requestedIds && requestedIds.length > 0) {
+      const lowered = new Set(requestedIds.map((s) => s.trim().toLowerCase()))
+      entries = entries.filter(
+        (w) => lowered.has(w.id.toLowerCase()) || lowered.has(w.name.toLowerCase())
+      )
+    }
+    if (reloadBeforeRead) {
+      for (const entry of entries) entry.store.reload()
+    }
+    return entries
+  }
+
+  const checkActiveWritePermission = (): string | null => {
+    const active = activeWorkspaceProvider?.()
+    if (!active) return null
+    if (active.kind === 'team' && !active.isSelfHosted && active.role !== 'owner' && active.role !== 'admin') {
+      return `Access denied: current workspace "${active.name}" is a remote team workspace where your role is "${active.role}". Switch to personal workspace or submit a Change Request.`
+    }
+    return null
+  }
 
   const recordLog = (
     toolName: McpToolName,
@@ -130,6 +176,10 @@ export function createWaterproofMcpServer(options: McpFactoryOptions): McpServer
           .optional()
           .describe('full(默认) 返回高相关完整正文；compact 返回 200 字预览摘要，配合 read_document_chunk 渐进式展开'),
         collection_ids: z.array(z.string()).optional().describe('可选：限定知识集 ID 列表'),
+        workspace_ids: z
+          .array(z.string())
+          .optional()
+          .describe('可选：限定检索的工作区 ID 或名称列表（默认聚合所有已向 MCP 开放的工作区）'),
         focus_entity: z.string().optional().describe('可选：消歧聚焦的实体名称（如 "Refresh Token"）'),
         include_debug: z
           .boolean()
@@ -147,6 +197,143 @@ export function createWaterproofMcpServer(options: McpFactoryOptions): McpServer
 
       const cfg = store.getMcpConfig()
       const selectedEntityId = args.focus_entity ? slugEntityId(args.focus_entity) : null
+      const topK = args.top_k ?? 4
+      const minScore = args.min_score ?? 0.28
+      const maxChunksPerDoc = args.max_chunks_per_doc ?? 2
+      const tokenBudget = args.token_budget ?? 1800
+      const isCompactMode = args.response_mode === 'compact'
+      const includeDebug = Boolean(args.include_debug)
+
+      if (workspaceProvider) {
+        const exposedWorkspaces = resolveExposedWorkspaces(args.workspace_ids)
+        const perWsResults = await Promise.all(
+          exposedWorkspaces.map(async (ws) => {
+            const wsRes = await runAdvancedRagSearch(
+              {
+                chunks: ws.store.getChunks(),
+                collections: ws.store.getCollections(),
+                graph: ws.store.getConstellation(),
+                externalRerankUrl: cfg.externalRerankUrl,
+                externalRerankModel: cfg.externalRerankModel,
+                inference: options.inference,
+                ragProfile: ws.store.getRagProfile()
+              },
+              {
+                query: args.query,
+                topK: Math.max(topK, 6),
+                minScore,
+                maxChunksPerDoc,
+                tokenBudget,
+                collectionIds: args.collection_ids,
+                selectedEntityId,
+                mcpExposedOnly: true
+              }
+            )
+            return { ws, wsRes }
+          })
+        )
+
+        const mergedCandidates = perWsResults
+          .flatMap(({ ws, wsRes }) =>
+            wsRes.results.map((hit) => ({
+              workspaceId: ws.id,
+              workspaceName: ws.name,
+              hit
+            }))
+          )
+          .sort((a, b) => b.hit.rerankScore - a.hit.rerankScore)
+
+        const finalMerged: typeof mergedCandidates = []
+        let assembledTokens = 0
+        for (const item of mergedCandidates) {
+          if (finalMerged.length >= topK) break
+          const chunkTokens = Math.max(1, item.hit.chunk.tokenCount)
+          if (finalMerged.length > 0 && assembledTokens + chunkTokens > tokenBudget) {
+            continue
+          }
+          finalMerged.push(item)
+          assembledTokens += chunkTokens
+        }
+
+        const filteredLowScore = perWsResults.reduce(
+          (sum, x) => sum + (x.wsRes.stats.filteredLowScore ?? 0),
+          0
+        )
+        const filteredDocCap = perWsResults.reduce(
+          (sum, x) => sum + (x.wsRes.stats.filteredDocCap ?? 0),
+          0
+        )
+        const firstDisamb = perWsResults.find(
+          (x) => x.wsRes.disambiguation.ambiguousTerms.length > 0
+        )?.wsRes.disambiguation
+        const selectedLabel =
+          firstDisamb?.candidates.find((c) => c.entityId === firstDisamb.selectedEntityId)?.label ??
+          null
+
+        const latency = Math.max(1, Math.round(performance.now() - t0))
+        const compact = {
+          searchedWorkspaces: exposedWorkspaces.map((w) => ({
+            id: w.id,
+            name: w.name,
+            kind: w.kind
+          })),
+          ...(firstDisamb || includeDebug
+            ? {
+                disambiguation: {
+                  ambiguousTerms: firstDisamb?.ambiguousTerms ?? [],
+                  selectedEntity: selectedLabel,
+                  ...(includeDebug
+                    ? {
+                        excludedTerms: firstDisamb?.excludedTerms ?? [],
+                        rewrittenQueries: firstDisamb?.rewrittenQueries ?? []
+                      }
+                    : {})
+                }
+              }
+            : {}),
+          stats: {
+            workspaceCount: exposedWorkspaces.length,
+            finalCount: finalMerged.length,
+            filteredLowScore,
+            filteredDocCap,
+            assembledTokens,
+            tokenBudget,
+            latencyMs: latency
+          },
+          matches: finalMerged.map(({ workspaceId, workspaceName, hit }) => {
+            const base = {
+              workspaceId,
+              workspaceName,
+              chunkId: hit.chunk.id,
+              docPath: hit.chunk.docPath,
+              headingPath: hit.chunk.headingPath,
+              rerankScore: hit.rerankScore,
+              rankDelta: hit.rankDelta,
+              tokenCount: hit.chunk.tokenCount,
+              ...(includeDebug ? { reasons: hit.rerankReasons } : {})
+            }
+            if (isCompactMode) {
+              const { snippet, truncated } = buildSnippet(hit.chunk.content, 200)
+              return { ...base, snippet, truncated }
+            }
+            return { ...base, content: hit.chunk.content }
+          })
+        }
+
+        recordLog(
+          'search_knowledge',
+          args,
+          compact,
+          latency,
+          'ok',
+          `${finalMerged.length} chunks across ${exposedWorkspaces.length} ws`
+        )
+
+        return {
+          content: [{ type: 'text', text: toMcpJson(compact) }]
+        }
+      }
+
       const res = await runAdvancedRagSearch(
         {
           chunks: store.getChunks(),
@@ -159,18 +346,16 @@ export function createWaterproofMcpServer(options: McpFactoryOptions): McpServer
         },
         {
           query: args.query,
-          topK: args.top_k ?? 4,
-          minScore: args.min_score ?? 0.28,
-          maxChunksPerDoc: args.max_chunks_per_doc ?? 2,
-          tokenBudget: args.token_budget ?? 1800,
+          topK,
+          minScore,
+          maxChunksPerDoc,
+          tokenBudget,
           collectionIds: args.collection_ids,
           selectedEntityId,
           mcpExposedOnly: true
         }
       )
 
-      const isCompactMode = args.response_mode === 'compact'
-      const includeDebug = Boolean(args.include_debug)
       const selectedLabel =
         res.disambiguation.candidates.find(
           (c) => c.entityId === res.disambiguation.selectedEntityId
@@ -241,9 +426,13 @@ export function createWaterproofMcpServer(options: McpFactoryOptions): McpServer
     {
       title: '读取切片上下文',
       description:
-        '按切片 ID 或文档路径读取目标正文；默认只返回目标切片避免浪费 Token，可传 neighbor_window=1..2 展开前后切片，或传 start_line/end_line 按行号精确读取。',
+        '按切片 ID 或文档路径读取目标正文；默认只返回目标切片避免浪费 Token，可传 neighbor_window=1..2 展开前后切片，或传 start_line/end_line 按行号精确读取。支持跨工作区定位。',
       inputSchema: {
         chunk_or_path: z.string().min(1).describe('切片 ID（如 doc-auth-spec#c1）或文档路径'),
+        workspace_id: z
+          .string()
+          .optional()
+          .describe('可选：指定工作区 ID 或名称（跨工作区存在同名路径时可用来精确指定）'),
         neighbor_window: z
           .number()
           .int()
@@ -263,21 +452,65 @@ export function createWaterproofMcpServer(options: McpFactoryOptions): McpServer
         return { isError: true, content: [{ type: 'text', text: msg }] }
       }
 
-      const found = store.getChunkWithNeighbors(args.chunk_or_path)
-      if (!found.target || !found.document) {
-        const msg = `Chunk or document not found: ${args.chunk_or_path}`
-        recordLog('read_document_chunk', args, { error: msg }, 1, 'error', 'Not found')
-        return { isError: true, content: [{ type: 'text', text: msg }] }
+      let targetStore: KnowledgeStore = store
+      let matchedWorkspace: McpWorkspaceEntry | null = null
+      let found: ReturnType<KnowledgeStore['getChunkWithNeighbors']> = {}
+
+      if (workspaceProvider) {
+        const candidates = resolveExposedWorkspaces(
+          args.workspace_id ? [args.workspace_id] : undefined
+        )
+        let sawPrivate = false
+        for (const ws of candidates) {
+          const hit = ws.store.getChunkWithNeighbors(args.chunk_or_path)
+          if (!hit.target || !hit.document) continue
+          const col = ws.store
+            .getCollections()
+            .find((c) => c.id === hit.document!.collectionId)
+          if (!col?.mcpExposed) {
+            sawPrivate = true
+            continue
+          }
+          targetStore = ws.store
+          matchedWorkspace = ws
+          found = hit
+          break
+        }
+        if (!found.target || !found.document) {
+          const msg = sawPrivate
+            ? 'Access denied: this collection is marked private and excluded from MCP.'
+            : `Chunk or document not found: ${args.chunk_or_path}`
+          recordLog(
+            'read_document_chunk',
+            args,
+            { error: msg },
+            1,
+            'error',
+            sawPrivate ? 'Private collection' : 'Not found'
+          )
+          return { isError: true, content: [{ type: 'text', text: msg }] }
+        }
+      } else {
+        found = store.getChunkWithNeighbors(args.chunk_or_path)
+        if (!found.target || !found.document) {
+          const msg = `Chunk or document not found: ${args.chunk_or_path}`
+          recordLog('read_document_chunk', args, { error: msg }, 1, 'error', 'Not found')
+          return { isError: true, content: [{ type: 'text', text: msg }] }
+        }
+
+        const col = store
+          .getCollections()
+          .find((c) => c.id === found.document!.collectionId)
+        if (!col?.mcpExposed) {
+          const msg = 'Access denied: this collection is marked private and excluded from MCP.'
+          recordLog('read_document_chunk', args, { error: msg }, 1, 'error', 'Private collection')
+          return { isError: true, content: [{ type: 'text', text: msg }] }
+        }
       }
 
-      const col = store
-        .getCollections()
-        .find((c) => c.id === found.document!.collectionId)
-      if (!col?.mcpExposed) {
-        const msg = 'Access denied: this collection is marked private and excluded from MCP.'
-        recordLog('read_document_chunk', args, { error: msg }, 1, 'error', 'Private collection')
-        return { isError: true, content: [{ type: 'text', text: msg }] }
-      }
+      const wsMeta = matchedWorkspace
+        ? { workspaceId: matchedWorkspace.id, workspaceName: matchedWorkspace.name }
+        : {}
 
       if (args.start_line !== undefined || args.end_line !== undefined) {
         const allLines = found.document.content.split(/\r?\n/)
@@ -285,6 +518,7 @@ export function createWaterproofMcpServer(options: McpFactoryOptions): McpServer
         const eLine = Math.min(allLines.length, args.end_line ?? Math.min(allLines.length, sLine + 120))
         const sliceContent = allLines.slice(sLine - 1, Math.max(sLine, eLine)).join('\n')
         const linePayload = {
+          ...wsMeta,
           docPath: found.document.path,
           lines: `${sLine}-${Math.max(sLine, eLine)}`,
           totalLines: allLines.length,
@@ -294,7 +528,7 @@ export function createWaterproofMcpServer(options: McpFactoryOptions): McpServer
         recordLog(
           'read_document_chunk',
           args,
-          { docPath: linePayload.docPath, lines: linePayload.lines },
+          { ...wsMeta, docPath: linePayload.docPath, lines: linePayload.lines },
           latency,
           'ok',
           `${linePayload.docPath}:${linePayload.lines}`
@@ -302,13 +536,14 @@ export function createWaterproofMcpServer(options: McpFactoryOptions): McpServer
         return { content: [{ type: 'text', text: toMcpJson(linePayload) }] }
       }
 
-      const docChunks = store
+      const docChunks = targetStore
         .getChunks(found.document.id)
         .sort((a, b) => a.chunkIndex - b.chunkIndex)
       const targetPos = docChunks.findIndex((c) => c.id === found.target!.id)
       const win = args.neighbor_window ?? 0
 
       const payload: Record<string, unknown> = {
+        ...wsMeta,
         docPath: found.document.path,
         chunkIndex: found.target.chunkIndex,
         totalDocChunks: docChunks.length,
@@ -341,7 +576,7 @@ export function createWaterproofMcpServer(options: McpFactoryOptions): McpServer
       recordLog(
         'read_document_chunk',
         args,
-        { docPath: found.document.path, chunkId: found.target.id, window: win },
+        { ...wsMeta, docPath: found.document.path, chunkId: found.target.id, window: win },
         latency,
         'ok',
         `${found.target.id} (w=${win})`
@@ -353,14 +588,18 @@ export function createWaterproofMcpServer(options: McpFactoryOptions): McpServer
     }
   )
 
-  // 3. list_collections — 获取开放给 MCP 的知识集和文档清单（支持摘要与分页）
+  // 3. list_collections — 获取开放给 MCP 的知识集和文档清单（支持多工作区聚合、摘要与分页）
   server.registerTool(
     'list_collections',
     {
       title: '列出知识集与文档',
       description:
-        '列出当前对 MCP 开放的知识集与文档统计；支持按 collection_id 筛选、控制是否展开文档列表/实体数组，避免大库一次性倾泻过多 Token。',
+        '列出当前对 MCP 开放的工作区、知识集与文档统计；支持按 workspace_ids / collection_id 筛选、控制是否展开文档列表/实体数组，避免大库一次性倾泻过多 Token。',
       inputSchema: {
+        workspace_ids: z
+          .array(z.string())
+          .optional()
+          .describe('可选：限定查看指定工作区 ID 或名称列表下的知识集'),
         collection_id: z.string().optional().describe('可选：仅查看指定知识集 ID'),
         include_documents: z
           .boolean()
@@ -391,37 +630,53 @@ export function createWaterproofMcpServer(options: McpFactoryOptions): McpServer
       const includeEntities = Boolean(args.include_entities)
       const docLimit = args.limit ?? 25
 
-      const cols = store
-        .getCollections()
-        .filter((c) => c.mcpExposed && (!args.collection_id || c.id === args.collection_id))
-      const docs = store.getDocuments()
-      const allChunks = store.getChunks()
+      const buildForStore = (
+        targetStore: KnowledgeStore,
+        wsMeta?: { workspaceId: string; workspaceName: string; workspaceKind: WorkspaceKind }
+      ) => {
+        const cols = targetStore
+          .getCollections()
+          .filter((c) => c.mcpExposed && (!args.collection_id || c.id === args.collection_id))
+        const docs = targetStore.getDocuments()
+        const allChunks = targetStore.getChunks()
 
-      const payload = cols.map((col) => {
-        const colDocs = docs.filter((d) => d.collectionId === col.id)
-        const colChunkCount = allChunks.filter((c) => c.collectionId === col.id).length
-        const folders = store.getCollectionFolders(col.id)
-        return {
-          id: col.id,
-          name: col.name,
-          description: col.description,
-          docCount: colDocs.length,
-          chunkCount: colChunkCount,
-          folderCount: folders.length,
-          ...(includeDocs
-            ? {
-                folders,
-                documents: colDocs.slice(0, docLimit).map((d) => ({
-                  id: d.id,
-                  title: d.title,
-                  path: d.path,
-                  ...(includeEntities ? { entities: d.entities } : {})
-                })),
-                ...(colDocs.length > docLimit ? { truncatedDocs: colDocs.length - docLimit } : {})
-              }
-            : {})
-        }
-      })
+        return cols.map((col) => {
+          const colDocs = docs.filter((d) => d.collectionId === col.id)
+          const colChunkCount = allChunks.filter((c) => c.collectionId === col.id).length
+          const folders = targetStore.getCollectionFolders(col.id)
+          return {
+            ...(wsMeta ?? {}),
+            id: col.id,
+            name: col.name,
+            description: col.description,
+            docCount: colDocs.length,
+            chunkCount: colChunkCount,
+            folderCount: folders.length,
+            ...(includeDocs
+              ? {
+                  folders,
+                  documents: colDocs.slice(0, docLimit).map((d) => ({
+                    id: d.id,
+                    title: d.title,
+                    path: d.path,
+                    ...(includeEntities ? { entities: d.entities } : {})
+                  })),
+                  ...(colDocs.length > docLimit ? { truncatedDocs: colDocs.length - docLimit } : {})
+                }
+              : {})
+          }
+        })
+      }
+
+      const payload = workspaceProvider
+        ? resolveExposedWorkspaces(args.workspace_ids).flatMap((ws) =>
+            buildForStore(ws.store, {
+              workspaceId: ws.id,
+              workspaceName: ws.name,
+              workspaceKind: ws.kind
+            })
+          )
+        : buildForStore(store)
 
       const latency = Math.max(1, Math.round(performance.now() - t0))
       recordLog(
@@ -578,6 +833,12 @@ export function createWaterproofMcpServer(options: McpFactoryOptions): McpServer
         return { isError: true, content: [{ type: 'text', text: msg }] }
       }
 
+      const writeErr = checkActiveWritePermission()
+      if (writeErr) {
+        recordLog('upsert_memory_note', args, { error: writeErr }, 1, 'error', 'RBAC write denied')
+        return { isError: true, content: [{ type: 'text', text: writeErr }] }
+      }
+
       const col = store.getCollections().find((c) => c.id === args.collection_id)
       if (!col || !col.mcpExposed) {
         const msg = `Target collection "${args.collection_id}" does not exist or is private.`
@@ -653,6 +914,12 @@ export function createWaterproofMcpServer(options: McpFactoryOptions): McpServer
         const msg = 'Tool "batch_import_documents" is disabled in Waterproof MCP Hub.'
         recordLog('batch_import_documents', args, { error: msg }, 1, 'error', 'Disabled')
         return { isError: true, content: [{ type: 'text', text: msg }] }
+      }
+
+      const writeErr = checkActiveWritePermission()
+      if (writeErr) {
+        recordLog('batch_import_documents', args, { error: writeErr }, 1, 'error', 'RBAC write denied')
+        return { isError: true, content: [{ type: 'text', text: writeErr }] }
       }
 
       const col = store.getCollections().find((c) => c.id === args.collection_id)
@@ -778,6 +1045,12 @@ export function createWaterproofMcpServer(options: McpFactoryOptions): McpServer
         return { content: [{ type: 'text', text: toMcpJson(list) }] }
       }
 
+      const writeErr = checkActiveWritePermission()
+      if (writeErr) {
+        recordLog('manage_collection', args, { error: writeErr }, 1, 'error', 'RBAC write denied')
+        return { isError: true, content: [{ type: 'text', text: writeErr }] }
+      }
+
       if (args.action === 'delete') {
         const target = store.getCollections().find((c) => {
           if (args.collection_id?.trim()) return c.id === args.collection_id.trim()
@@ -855,6 +1128,12 @@ export function createWaterproofMcpServer(options: McpFactoryOptions): McpServer
         const msg = 'Tool "delete_document" is disabled in Waterproof MCP Hub.'
         recordLog('delete_document', args, { error: msg }, 1, 'error', 'Disabled')
         return { isError: true, content: [{ type: 'text', text: msg }] }
+      }
+
+      const writeErr = checkActiveWritePermission()
+      if (writeErr) {
+        recordLog('delete_document', args, { error: writeErr }, 1, 'error', 'RBAC write denied')
+        return { isError: true, content: [{ type: 'text', text: writeErr }] }
       }
 
       const doc = store
@@ -1089,6 +1368,14 @@ export function createWaterproofMcpServer(options: McpFactoryOptions): McpServer
         return { isError: true, content: [{ type: 'text', text: msg }] }
       }
 
+      if (args.mode === 'manual' || args.apply !== false) {
+        const writeErr = checkActiveWritePermission()
+        if (writeErr) {
+          recordLog('optimize_rag_profile', args, { error: writeErr }, 1, 'error', 'RBAC write denied')
+          return { isError: true, content: [{ type: 'text', text: writeErr }] }
+        }
+      }
+
       const cfg = store.getMcpConfig()
       if (args.mode === 'manual') {
         const patch: Partial<RagProfile> = {}
@@ -1198,6 +1485,12 @@ export function createWaterproofMcpServer(options: McpFactoryOptions): McpServer
         const msg = 'Tool "reindex_knowledge_base" is disabled.'
         recordLog('reindex_knowledge_base', args, { error: msg }, 1, 'error', 'Disabled')
         return { isError: true, content: [{ type: 'text', text: msg }] }
+      }
+
+      const writeErr = checkActiveWritePermission()
+      if (writeErr) {
+        recordLog('reindex_knowledge_base', args, { error: writeErr }, 1, 'error', 'RBAC write denied')
+        return { isError: true, content: [{ type: 'text', text: writeErr }] }
       }
 
       const result = args.rechunk

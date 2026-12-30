@@ -1,17 +1,34 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
-import { Search, FileText, Sparkles, Orbit, Server, Sun, Moon, Cpu } from 'lucide-react'
-import type { ConstellationNode, DocumentRecord } from '@core/types'
+import {
+  Search,
+  FileText,
+  Sparkles,
+  Orbit,
+  Server,
+  Sun,
+  Moon,
+  Cpu,
+  Compass,
+  Plus,
+  Users,
+  Home
+} from 'lucide-react'
+import type { ConstellationNode, DocumentRecord, WorkspaceSummary } from '@core/types'
 import type { ActiveTab } from '../types'
 
 interface CommandPaletteProps {
   open: boolean
   documents: DocumentRecord[]
   nodes: ConstellationNode[]
+  workspaces: WorkspaceSummary[]
+  activeWorkspaceId: string
   resolvedTheme: 'dark' | 'light'
   onToggleTheme: () => void
   onClose: () => void
   onSelectDoc: (docId: string) => void
   onSelectNode: (nodeId: string) => void
+  onSelectWorkspace: (workspaceId: string) => void
+  onOpenCreateWorkspace: () => void
   onRunRag: (query: string) => void
   onSwitchTab: (tab: ActiveTab) => void
 }
@@ -20,11 +37,15 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   open,
   documents,
   nodes,
+  workspaces,
+  activeWorkspaceId,
   resolvedTheme,
   onToggleTheme,
   onClose,
   onSelectDoc,
   onSelectNode,
+  onSelectWorkspace,
+  onOpenCreateWorkspace,
   onRunRag,
   onSwitchTab
 }) => {
@@ -40,6 +61,18 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       setTimeout(() => inputRef.current?.focus(), 20)
     }
   }, [open])
+
+  const matchedWorkspaces = useMemo(() => {
+    const q = input.trim().toLowerCase()
+    if (!q) return workspaces.slice(0, 4)
+    return workspaces
+      .filter(
+        (w) =>
+          w.name.toLowerCase().includes(q) ||
+          w.description.toLowerCase().includes(q)
+      )
+      .slice(0, 5)
+  }, [workspaces, input])
 
   const matchedDocs = useMemo(() => {
     const q = input.trim().toLowerCase()
@@ -68,6 +101,18 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
 
   const quickActions = useMemo(
     () => [
+      {
+        id: 'act-new-team',
+        label: '新建项目组',
+        icon: <Plus className="h-3.5 w-3.5 text-[var(--wp-accent)]" />,
+        run: () => onOpenCreateWorkspace()
+      },
+      {
+        id: 'act-discover',
+        label: '发现项目组',
+        icon: <Compass className="h-3.5 w-3.5 text-[var(--wp-emerald)]" />,
+        run: () => onSwitchTab('discover')
+      },
       {
         id: 'act-constellation',
         label: '知识星图',
@@ -104,7 +149,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         run: () => onToggleTheme()
       }
     ],
-    [onSwitchTab, onToggleTheme, resolvedTheme]
+    [onOpenCreateWorkspace, onSwitchTab, onToggleTheme, resolvedTheme]
   )
 
   const flatRunners = useMemo(() => {
@@ -116,6 +161,9 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     for (const act of quickActions) {
       runners.push(act.run)
     }
+    for (const ws of matchedWorkspaces) {
+      runners.push(() => onSelectWorkspace(ws.id))
+    }
     for (const doc of matchedDocs) {
       runners.push(() => onSelectDoc(doc.id))
     }
@@ -123,7 +171,17 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       runners.push(() => onSelectNode(node.id))
     }
     return runners
-  }, [input, quickActions, matchedDocs, matchedEntities, onRunRag, onSelectDoc, onSelectNode])
+  }, [
+    input,
+    quickActions,
+    matchedWorkspaces,
+    matchedDocs,
+    matchedEntities,
+    onRunRag,
+    onSelectWorkspace,
+    onSelectDoc,
+    onSelectNode
+  ])
 
   useEffect(() => {
     setSelectedIndex(0)
@@ -146,7 +204,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
 
   const hasQuery = Boolean(input.trim())
   const quickOffset = hasQuery ? 1 : 0
-  const docOffset = quickOffset + quickActions.length
+  const wsOffset = quickOffset + quickActions.length
+  const docOffset = wsOffset + matchedWorkspaces.length
   const entityOffset = docOffset + matchedDocs.length
 
   const runAtIndex = (idx: number) => {
@@ -226,7 +285,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           <div className="px-2 py-1 text-[10.5px] font-medium text-[var(--wp-text-muted)]">
             快捷视图与操作
           </div>
-          <div className="mb-2 grid grid-cols-5 gap-1.5">
+          <div className="mb-2 flex flex-wrap gap-1.5">
             {quickActions.map((act, i) => {
               const idx = quickOffset + i
               const active = selectedIndex === idx
@@ -250,6 +309,56 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
               )
             })}
           </div>
+
+          {matchedWorkspaces.length > 0 && (
+            <>
+              <div className="px-2 py-1 text-[10.5px] font-medium text-[var(--wp-text-muted)]">
+                切换工作区 / 项目组
+              </div>
+              {matchedWorkspaces.map((ws, i) => {
+                const idx = wsOffset + i
+                const active = selectedIndex === idx
+                const isCurrent = ws.id === activeWorkspaceId
+                return (
+                  <button
+                    key={ws.id}
+                    ref={(el) => {
+                      itemRefs.current[idx] = el
+                    }}
+                    onMouseEnter={() => setSelectedIndex(idx)}
+                    onClick={() => runAtIndex(idx)}
+                    className={`flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-left transition ${
+                      active
+                        ? 'bg-[var(--wp-active)] text-[var(--wp-text-strong)] ring-1 ring-[var(--wp-accent)]/40'
+                        : 'text-[var(--wp-text)] hover:bg-[var(--wp-hover)]'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2 truncate">
+                      <span
+                        className="flex h-4 w-4 shrink-0 items-center justify-center rounded text-white"
+                        style={{ backgroundColor: ws.color }}
+                      >
+                        {ws.kind === 'personal' ? (
+                          <Home className="h-2.5 w-2.5" />
+                        ) : (
+                          <Users className="h-2.5 w-2.5" />
+                        )}
+                      </span>
+                      <span className="truncate">{ws.name}</span>
+                      {isCurrent && (
+                        <span className="rounded bg-[var(--wp-accent-soft)] px-1.5 py-0.2 font-mono text-[10px] text-[var(--wp-accent-text)]">
+                          当前
+                        </span>
+                      )}
+                    </span>
+                    <span className="font-mono text-[11px] text-[var(--wp-text-faint)] tabular-nums">
+                      {ws.docCount} 篇 · r{ws.revision}
+                    </span>
+                  </button>
+                )
+              })}
+            </>
+          )}
 
           {matchedDocs.length > 0 && (
             <>

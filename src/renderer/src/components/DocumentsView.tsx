@@ -20,9 +20,17 @@ import {
   PanelLeftOpen,
   ChevronRight,
   ChevronDown,
-  FolderInput
+  FolderInput,
+  GitPullRequest
 } from 'lucide-react'
-import type { ChunkRecord, Collection, DocumentRecord } from '@core/types'
+import type {
+  ChunkRecord,
+  Collection,
+  CreateChangeRequestInput,
+  DocumentRecord,
+  WorkspaceKind,
+  WorkspaceRole
+} from '@core/types'
 import { MarkdownRenderer } from './MarkdownRenderer'
 import { InlineConfirmButton } from './InlineConfirmButton'
 
@@ -31,6 +39,9 @@ interface DocumentsViewProps {
   documents: DocumentRecord[]
   selectedCollectionId: string | null
   selectedDocId: string | null
+  workspaceKind?: WorkspaceKind
+  workspaceRole?: WorkspaceRole
+  workspaceRevision?: number
   onSelectDoc: (docId: string) => void
   onImportFiles: (collectionId: string, targetFolder?: string) => Promise<void>
   onImportFolder: (collectionId: string, targetFolder?: string) => Promise<void>
@@ -44,6 +55,7 @@ interface DocumentsViewProps {
     content: string
   }) => Promise<void>
   onDeleteDoc: (docId: string) => Promise<void>
+  onSubmitContentCr?: (input: CreateChangeRequestInput) => Promise<void>
   onJumpToRag: (query: string) => void
 }
 
@@ -186,7 +198,11 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
   onMoveDocument,
   onUpsertDoc,
   onDeleteDoc,
-  onJumpToRag
+  onSubmitContentCr,
+  onJumpToRag,
+  workspaceKind,
+  workspaceRole,
+  workspaceRevision
 }) => {
   const [filterText, setFilterText] = useState('')
   const [chunks, setChunks] = useState<ChunkRecord[]>([])
@@ -379,8 +395,18 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
     setActiveHeadingIdx(current)
   }
 
+  const isTeam = workspaceKind === 'team'
+  const canDirectWrite = !isTeam || workspaceRole === 'owner' || workspaceRole === 'admin'
+  const canProposeCr = isTeam && Boolean(onSubmitContentCr) && workspaceRole !== 'viewer'
+  const isViewer = isTeam && workspaceRole === 'viewer'
+  const [crSummary, setCrSummary] = useState('')
+
   const handleSaveExistingDoc = async () => {
     if (!activeDoc || !editDraft.trim()) return
+    if (!canDirectWrite) {
+      await handleProposeExistingDoc()
+      return
+    }
     setSavingEdit(true)
     try {
       await onUpsertDoc({
@@ -395,6 +421,62 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
     } finally {
       setSavingEdit(false)
     }
+  }
+
+  const handleProposeExistingDoc = async () => {
+    if (!activeDoc || !editDraft.trim() || !onSubmitContentCr) return
+    setSavingEdit(true)
+    try {
+      await onSubmitContentCr({
+        kind: 'content_change',
+        title: crSummary.trim() || `修订文档：${activeDoc.title}`,
+        description: crSummary.trim() || `提议更新 ${activeDoc.path} 的内容`,
+        baseRevision: workspaceRevision,
+        operations: [
+          {
+            type: 'upsert_document',
+            docId: activeDoc.id,
+            collectionId: activeDoc.collectionId,
+            title: activeDoc.title,
+            path: activeDoc.path,
+            beforeContent: activeDoc.content,
+            afterContent: editDraft
+          }
+        ]
+      })
+      setCrSummary('')
+      setReaderMode('read')
+      setEditNotice('已提交内容变更请求 (PR)，等待管理员审阅合并 ✓')
+      setTimeout(() => setEditNotice(null), 3500)
+    } finally {
+      setSavingEdit(false)
+    }
+  }
+
+  const handleDeleteOrProposeDoc = async (doc: DocumentRecord) => {
+    if (canDirectWrite) {
+      await onDeleteDoc(doc.id)
+      return
+    }
+    if (!onSubmitContentCr || isViewer) return
+    await onSubmitContentCr({
+      kind: 'content_change',
+      title: `提议删除文档：${doc.title}`,
+      description: `成员提议从项目组中移除过期或冗余文档 ${doc.path}`,
+      baseRevision: workspaceRevision,
+      operations: [
+        {
+          type: 'delete_document',
+          docId: doc.id,
+          collectionId: doc.collectionId,
+          title: doc.title,
+          path: doc.path,
+          beforeContent: doc.content
+        }
+      ]
+    })
+    setEditNotice('已提交删除文档请求 (PR)，等待管理员审核 ✓')
+    setTimeout(() => setEditNotice(null), 3500)
   }
 
   const openNewNoteComposer = (colId: string, folderPath: string) => {
@@ -416,9 +498,35 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
       .filter((s) => s.length > 0 && s !== '.' && s !== '..')
       .join('/')
     const fullPath = cleanFolder ? `${cleanFolder}/${safeName}` : safeName
+    const targetColId = noteCollectionId || targetImportCollectionId
+
+    if (!canDirectWrite && onSubmitContentCr) {
+      await onSubmitContentCr({
+        kind: 'content_change',
+        title: `新建文档：${safeName}`,
+        description: `成员提议新增文档 ${fullPath}`,
+        baseRevision: workspaceRevision,
+        operations: [
+          {
+            type: 'upsert_document',
+            collectionId: targetColId,
+            title: safeName,
+            path: fullPath,
+            beforeContent: '',
+            afterContent: noteContent
+          }
+        ]
+      })
+      setCreatingNote(false)
+      setNoteTitle('')
+      setNoteContent('')
+      setEditNotice('已提交新建文档变更请求 (PR) ✓')
+      setTimeout(() => setEditNotice(null), 3500)
+      return
+    }
 
     await onUpsertDoc({
-      collectionId: noteCollectionId || targetImportCollectionId,
+      collectionId: targetColId,
       title: safeName,
       path: fullPath,
       content: noteContent
@@ -809,7 +917,9 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
           <form onSubmit={handleSaveNewNote} className="flex h-full flex-col p-6">
             <div className="mb-4 flex items-center justify-between">
               <div className="text-[14px] font-medium text-[var(--wp-text-strong)]">
-                新建本地知识笔记（支持公式 / Mermaid 图表 / 表格）
+                {canDirectWrite
+                  ? '新建本地知识笔记（支持公式 / Mermaid 图表 / 表格）'
+                  : '起草新建文档提案（将作为内容变更 PR 提交管理员审核）'}
               </div>
               <div className="flex items-center gap-2">
                 <button
@@ -823,7 +933,7 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
                   type="submit"
                   className="rounded-md bg-[var(--wp-accent)] px-3 py-1 text-[12px] font-medium text-[var(--wp-accent-ink)] hover:opacity-90"
                 >
-                  保存并切片索引
+                  {canDirectWrite ? '保存并切片索引' : '提交新建文档请求 (PR)'}
                 </button>
               </div>
             </div>
@@ -966,26 +1076,47 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
                   <Sparkles className="h-3 w-3" />
                   RAG 验证
                 </button>
-                <InlineConfirmButton
-                  key={activeDoc.id}
-                  compact
-                  variant="muted"
-                  title="删除文档（移入废纸篓）"
-                  confirmLabel="确认删除"
-                  icon={<Trash2 className="h-3.5 w-3.5" />}
-                  onConfirm={() => onDeleteDoc(activeDoc.id)}
-                />
+                {!isViewer && (
+                  <InlineConfirmButton
+                    key={activeDoc.id}
+                    compact
+                    variant="muted"
+                    title={canDirectWrite ? '删除文档（移入废纸篓）' : '提议删除文档（生成 PR）'}
+                    confirmLabel={canDirectWrite ? '确认删除' : '提交删除 PR'}
+                    icon={<Trash2 className="h-3.5 w-3.5" />}
+                    onConfirm={() => handleDeleteOrProposeDoc(activeDoc)}
+                  />
+                )}
               </div>
             </div>
 
             {/* 书桌纸张阅读主区 */}
             {readerMode === 'edit' ? (
               <div className="wp-tactile-well flex min-h-0 flex-1 flex-col p-5">
-                <div className="mb-3 flex items-center justify-between">
-                  <div className="font-mono text-[11.5px] text-[var(--wp-text-muted)]">
-                    原地编辑 · 保存后将自动重新切片、抽取实体并对齐向量
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2 font-mono text-[11.5px] text-[var(--wp-text-muted)]">
+                    {isViewer ? (
+                      <span className="text-amber-400">
+                        只读成员（Viewer）不可修改文档，可在 RAG 检索页提交效果不佳反馈
+                      </span>
+                    ) : canDirectWrite ? (
+                      <span>原地编辑 · 可直接保存生效，也可作为变更 PR 交团队审阅</span>
+                    ) : (
+                      <span className="text-amber-400">
+                        提案模式（Member）· 保存后将生成带行级 Diff 的变更请求 (PR) 供管理员合并
+                      </span>
+                    )}
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {canProposeCr && (
+                      <input
+                        type="text"
+                        value={crSummary}
+                        onChange={(e) => setCrSummary(e.target.value)}
+                        placeholder="变更说明（提 PR 时可选）"
+                        className="w-48 rounded-md border border-[var(--wp-border)] bg-[var(--wp-input)] px-2.5 py-1 text-[11.5px] text-[var(--wp-text-strong)] outline-none focus:border-[var(--wp-accent)]"
+                      />
+                    )}
                     <button
                       type="button"
                       onClick={() => {
@@ -996,15 +1127,38 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
                     >
                       取消
                     </button>
-                    <button
-                      type="button"
-                      disabled={savingEdit || !editDraft.trim()}
-                      onClick={handleSaveExistingDoc}
-                      className="flex items-center gap-1.5 rounded-md bg-[var(--wp-accent)] px-3 py-1 text-[12px] font-medium text-[var(--wp-accent-ink)] transition hover:opacity-90 disabled:opacity-50"
-                    >
-                      <Save className="h-3.5 w-3.5" />
-                      {savingEdit ? '索引中...' : '保存并重建索引'}
-                    </button>
+                    {canProposeCr && canDirectWrite && (
+                      <button
+                        type="button"
+                        disabled={savingEdit || !editDraft.trim()}
+                        onClick={handleProposeExistingDoc}
+                        className="flex items-center gap-1.5 rounded-md border border-[var(--wp-accent)]/40 bg-[var(--wp-accent-soft)] px-2.5 py-1 text-[12px] font-medium text-[var(--wp-accent-text)] transition hover:opacity-90 disabled:opacity-50"
+                      >
+                        <GitPullRequest className="h-3.5 w-3.5" />
+                        <span>提交 PR 审阅</span>
+                      </button>
+                    )}
+                    {!isViewer && (
+                      <button
+                        type="button"
+                        disabled={savingEdit || !editDraft.trim()}
+                        onClick={handleSaveExistingDoc}
+                        className="flex items-center gap-1.5 rounded-md bg-[var(--wp-accent)] px-3 py-1 text-[12px] font-medium text-[var(--wp-accent-ink)] transition hover:opacity-90 disabled:opacity-50"
+                      >
+                        {canDirectWrite ? (
+                          <Save className="h-3.5 w-3.5" />
+                        ) : (
+                          <GitPullRequest className="h-3.5 w-3.5" />
+                        )}
+                        {savingEdit
+                          ? canDirectWrite
+                            ? '索引中...'
+                            : '提交中...'
+                          : canDirectWrite
+                            ? '保存并重建索引'
+                            : '提交变更请求 (PR)'}
+                      </button>
+                    )}
                   </div>
                 </div>
                 <div className="grid min-h-0 flex-1 grid-cols-2 gap-5">

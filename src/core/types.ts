@@ -318,6 +318,7 @@ export interface McpServerConfig {
   externalEmbeddingModel?: string
   externalRerankUrl?: string
   externalRerankModel?: string
+  mcpExcludedWorkspaceIds?: string[]
 }
 
 export interface McpCallLog {
@@ -365,7 +366,299 @@ export interface TrashDocumentItem {
 
 export type TrashItem = TrashCollectionItem | TrashDocumentItem
 
+export type WorkspaceKind = 'personal' | 'team'
+export type WorkspaceRole = 'owner' | 'admin' | 'member' | 'viewer'
+export type JoinPolicy = 'open' | 'invite_code' | 'approval_required' | 'private'
+export type WorkspaceConnectionState = 'local' | 'hosting' | 'synced' | 'syncing' | 'offline'
+
+export interface UserIdentity {
+  id: string
+  publicKeyPem: string
+  displayName: string
+  avatarColor: string
+  createdAt: string
+  updatedAt: string
+}
+
+export interface ProjectMember {
+  memberId: string
+  publicKeyPem: string
+  displayName: string
+  avatarColor: string
+  role: WorkspaceRole
+  status: 'active' | 'pending' | 'removed'
+  joinMessage?: string
+  joinedAt: string
+  lastSeenAt: string
+}
+
+export type OpLogAction =
+  | 'workspace.create'
+  | 'workspace.update'
+  | 'collection.create'
+  | 'collection.delete'
+  | 'collection.update'
+  | 'folder.create'
+  | 'folder.delete'
+  | 'document.upsert'
+  | 'document.move'
+  | 'document.delete'
+  | 'trash.restore'
+  | 'rag.profile_update'
+  | 'kb.reset'
+  | 'kb.clear'
+  | 'member.join'
+  | 'member.request'
+  | 'member.reject'
+  | 'member.remove'
+  | 'member.role_change'
+  | 'cr.create'
+  | 'cr.merge'
+  | 'cr.reject'
+
+export interface OpLogEntry {
+  revision: number
+  id: string
+  timestamp: string
+  actorId: string
+  actorName: string
+  action: OpLogAction
+  entityId?: string
+  summary: string
+}
+
+export type ChangeRequestKind = 'content_change' | 'quality_feedback'
+export type ChangeRequestStatus =
+  | 'open'
+  | 'changes_requested'
+  | 'approved'
+  | 'merged'
+  | 'rejected'
+
+export type QualityIssueCategory =
+  | 'missing_knowledge'
+  | 'outdated_content'
+  | 'irrelevant_recall'
+  | 'bad_chunking'
+  | 'disambiguation_error'
+  | 'other'
+
+export type ContentOperation =
+  | {
+      type: 'upsert_document'
+      docId?: string
+      collectionId: string
+      title: string
+      path: string
+      beforeContent?: string
+      afterContent: string
+    }
+  | {
+      type: 'delete_document'
+      docId: string
+      collectionId: string
+      title: string
+      path: string
+      beforeContent: string
+    }
+
+export interface RagQualitySnapshot {
+  query: string
+  category: QualityIssueCategory
+  expectedDocHint?: string
+  selectedEntityLabel?: string | null
+  ambiguousTerms: string[]
+  rerankModel: string
+  latencyMs: number
+  topResults: Array<{
+    docId: string
+    docTitle: string
+    docPath: string
+    headingPath: string[]
+    snippet: string
+    bm25Score: number
+    vectorScore: number
+    graphScore: number
+    rerankScore: number
+    rankDelta: number
+  }>
+  profileSnapshot?: Partial<RagProfile>
+}
+
+export interface ChangeRequestComment {
+  id: string
+  authorId: string
+  authorName: string
+  authorRole: WorkspaceRole
+  body: string
+  createdAt: string
+}
+
+export interface ChangeRequest {
+  id: string
+  workspaceId: string
+  kind: ChangeRequestKind
+  status: ChangeRequestStatus
+  title: string
+  description: string
+  authorId: string
+  authorName: string
+  authorRole: WorkspaceRole
+  baseRevision: number
+  operations?: ContentOperation[]
+  qualitySnapshot?: RagQualitySnapshot
+  comments: ChangeRequestComment[]
+  reviewerId?: string
+  reviewerName?: string
+  resolutionNote?: string
+  mergedRevision?: number
+  createdAt: string
+  updatedAt: string
+}
+
+export interface CreateChangeRequestInput {
+  kind: ChangeRequestKind
+  title: string
+  description?: string
+  baseRevision?: number
+  operations?: ContentOperation[]
+  qualitySnapshot?: RagQualitySnapshot
+}
+
+export interface ReviewChangeRequestInput {
+  action: 'merge' | 'resolve' | 'request_changes' | 'reject'
+  note?: string
+}
+
+export interface WorkspaceMeta {
+  id: string
+  kind: WorkspaceKind
+  name: string
+  description: string
+  color: string
+  createdAt: string
+  updatedAt: string
+  revision: number
+  isSelfHosted: boolean
+  hostEndpoint?: string
+  joinPolicy: JoinPolicy
+  discoverable: boolean
+  inviteCode?: string
+  myRole: WorkspaceRole
+  connectionState: WorkspaceConnectionState
+  members: ProjectMember[]
+}
+
+export interface WorkspaceSummary {
+  id: string
+  kind: WorkspaceKind
+  name: string
+  description: string
+  color: string
+  myRole: WorkspaceRole
+  joinPolicy: JoinPolicy
+  discoverable: boolean
+  inviteCode?: string
+  isSelfHosted: boolean
+  hostEndpoint?: string
+  connectionState: WorkspaceConnectionState
+  revision: number
+  docCount: number
+  collectionCount: number
+  memberCount: number
+  pendingMemberCount: number
+  pendingCrCount: number
+  updatedAt: string
+}
+
+export interface DiscoveredProjectBeacon {
+  workspaceId: string
+  name: string
+  description: string
+  color: string
+  hostUrl: string
+  hostMemberId: string
+  hostDisplayName: string
+  joinPolicy: JoinPolicy
+  memberCount: number
+  docCount: number
+  revision: number
+  lastSeenAt: string
+  source: 'lan' | 'direct'
+  alreadyJoined?: boolean
+}
+
+export interface CollabHostStatus {
+  running: boolean
+  port: number
+  lanAddress: string
+  hostUrl: string
+  lanDiscoveryActive: boolean
+  discoveryPort: number
+  connectedPeers: number
+  hostedProjectCount: number
+  lastError?: string
+}
+
+export interface RemoteSyncPayload {
+  workspace: {
+    id: string
+    name: string
+    description: string
+    color: string
+    joinPolicy: JoinPolicy
+    discoverable: boolean
+    hostEndpoint: string
+    createdAt: string
+    updatedAt: string
+  }
+  revision: number
+  myRole: WorkspaceRole
+  members: ProjectMember[]
+  collections: Collection[]
+  documents: DocumentRecord[]
+  ragProfile: RagProfile
+  oplog: OpLogEntry[]
+  changeRequests?: ChangeRequest[]
+}
+
+export interface JoinProjectResult {
+  status: 'joined' | 'pending' | 'rejected'
+  message: string
+  workspaceId: string
+  role?: WorkspaceRole
+  snapshot?: RemoteSyncPayload
+}
+
+export interface CreateTeamWorkspaceInput {
+  name: string
+  description?: string
+  color?: string
+  joinPolicy?: JoinPolicy
+  discoverable?: boolean
+}
+
+export interface UpdateWorkspaceMetaInput {
+  name?: string
+  description?: string
+  color?: string
+  joinPolicy?: JoinPolicy
+  discoverable?: boolean
+  regenerateInviteCode?: boolean
+}
+
+export interface WorkspaceListSnapshot {
+  activeWorkspaceId: string
+  identity: UserIdentity
+  workspaces: WorkspaceSummary[]
+}
+
 export interface KnowledgeSnapshot {
+  workspaceId: string
+  workspaceName: string
+  workspaceKind: WorkspaceKind
+  workspaceRole: WorkspaceRole
+  revision: number
   collections: Collection[]
   documents: DocumentRecord[]
   constellation: ConstellationGraph
@@ -405,6 +698,107 @@ export interface AppUpdateState {
 }
 
 export interface WaterproofApi {
+  workspace: {
+    list: () => Promise<WorkspaceListSnapshot>
+    switch: (workspaceId: string) => Promise<{
+      workspaces: WorkspaceListSnapshot
+      snapshot: KnowledgeSnapshot
+    }>
+    create: (input: CreateTeamWorkspaceInput) => Promise<{
+      created: WorkspaceSummary
+      workspaces: WorkspaceListSnapshot
+      snapshot: KnowledgeSnapshot
+    }>
+    update: (
+      workspaceId: string,
+      patch: UpdateWorkspaceMetaInput
+    ) => Promise<WorkspaceListSnapshot>
+    delete: (workspaceId: string) => Promise<{
+      deleted: boolean
+      workspaces: WorkspaceListSnapshot
+      snapshot: KnowledgeSnapshot
+    }>
+    getMembers: (workspaceId?: string) => Promise<ProjectMember[]>
+    getOpLog: (workspaceId?: string, limit?: number) => Promise<OpLogEntry[]>
+    onChanged: (cb: (payload: WorkspaceListSnapshot) => void) => () => void
+  }
+  identity: {
+    get: () => Promise<UserIdentity>
+    update: (patch: { displayName?: string; avatarColor?: string }) => Promise<UserIdentity>
+  }
+  collab: {
+    getHostStatus: () => Promise<CollabHostStatus>
+    listDiscovered: () => Promise<DiscoveredProjectBeacon[]>
+    refreshDiscovery: () => Promise<DiscoveredProjectBeacon[]>
+    probeEndpoint: (input: string) => Promise<{
+      beacons: DiscoveredProjectBeacon[]
+      inviteCode?: string
+      error?: string
+    }>
+    joinProject: (input: {
+      hostUrl: string
+      workspaceId: string
+      inviteCode?: string
+      message?: string
+    }) => Promise<{
+      result: JoinProjectResult
+      workspaces: WorkspaceListSnapshot
+      snapshot?: KnowledgeSnapshot
+    }>
+    syncWorkspace: (workspaceId: string) => Promise<{
+      synced: boolean
+      revision: number
+      error?: string
+    }>
+    leaveWorkspace: (workspaceId: string) => Promise<{
+      left: boolean
+      workspaces: WorkspaceListSnapshot
+      snapshot: KnowledgeSnapshot
+    }>
+    approveMember: (
+      workspaceId: string,
+      memberId: string,
+      role?: WorkspaceRole
+    ) => Promise<{ members: ProjectMember[]; workspaces: WorkspaceListSnapshot }>
+    rejectMember: (
+      workspaceId: string,
+      memberId: string
+    ) => Promise<{ members: ProjectMember[]; workspaces: WorkspaceListSnapshot }>
+    setMemberRole: (
+      workspaceId: string,
+      memberId: string,
+      role: WorkspaceRole
+    ) => Promise<{ members: ProjectMember[]; workspaces: WorkspaceListSnapshot }>
+    removeMember: (
+      workspaceId: string,
+      memberId: string
+    ) => Promise<{ members: ProjectMember[]; workspaces: WorkspaceListSnapshot }>
+    onDiscoveredChanged: (cb: (beacons: DiscoveredProjectBeacon[]) => void) => () => void
+    onHostStatusChanged: (cb: (status: CollabHostStatus) => void) => () => void
+  }
+  cr: {
+    list: (workspaceId?: string) => Promise<ChangeRequest[]>
+    create: (
+      workspaceId: string,
+      input: CreateChangeRequestInput
+    ) => Promise<{ cr: ChangeRequest; workspaces: WorkspaceListSnapshot }>
+    comment: (
+      workspaceId: string,
+      crId: string,
+      body: string
+    ) => Promise<{ cr: ChangeRequest; list: ChangeRequest[] }>
+    review: (
+      workspaceId: string,
+      crId: string,
+      input: ReviewChangeRequestInput
+    ) => Promise<{
+      cr: ChangeRequest
+      list: ChangeRequest[]
+      workspaces: WorkspaceListSnapshot
+      snapshot: KnowledgeSnapshot
+    }>
+    onChanged: (cb: (payload: { workspaceId: string; list: ChangeRequest[] }) => void) => () => void
+  }
   kb: {
     getSnapshot: () => Promise<KnowledgeSnapshot>
     getDocChunks: (docId: string) => Promise<ChunkRecord[]>

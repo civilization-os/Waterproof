@@ -5,6 +5,7 @@
   :root,
   :root[data-theme="dark"] {
     color-scheme: dark;
+    --wp-rail: #07080a;
     --wp-sidebar: #0b0c0e;
     --wp-canvas: #111216;
     --wp-sub: #0d0e12;
@@ -54,6 +55,7 @@
 
   :root[data-theme="light"] {
     color-scheme: light;
+    --wp-rail: #e9e7e2;
     --wp-sidebar: #f2f1ee;
     --wp-canvas: #ffffff;
     --wp-sub: #f6f5f2;
@@ -118,6 +120,23 @@
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
     -webkit-font-smoothing: antialiased;
   }
+}
+
+dialog:modal {
+  overscroll-behavior: contain;
+  margin: auto;
+  padding: 0;
+  border: none;
+  background: transparent;
+  max-width: calc(100vw - 2rem);
+  max-height: calc(100vh - 2rem);
+}
+
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background-color: rgba(7, 9, 13, 0.62);
+  backdrop-filter: blur(4px);
 }
 
 .app-drag {

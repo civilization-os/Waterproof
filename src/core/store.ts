@@ -9,6 +9,8 @@ import {
   McpCallLog,
   McpServerConfig,
   McpToolName,
+  OpLogAction,
+  OpLogEntry,
   RagProfile,
   TrashItem
 } from './types'
@@ -23,6 +25,7 @@ import {
 
 export interface PersistedState {
   version: number
+  revision?: number
   collections: Collection[]
   documents: DocumentRecord[]
   chunks: ChunkRecord[]
@@ -30,6 +33,32 @@ export interface PersistedState {
   mcpLogs: McpCallLog[]
   ragProfile?: RagProfile
   trash?: TrashItem[]
+}
+
+interface ShardedManifest {
+  version: number
+  revision: number
+  collections: Collection[]
+  ragProfile: RagProfile
+  trash: TrashItem[]
+  mcpConfig?: McpServerConfig
+  mcpLogs?: McpCallLog[]
+}
+
+export interface GlobalConfigHooks {
+  getMcpConfig: () => McpServerConfig
+  saveMcpConfig: (cfg: McpServerConfig) => void
+  getMcpLogs: () => McpCallLog[]
+  saveMcpLogs: (logs: McpCallLog[]) => void
+}
+
+export interface KnowledgeStoreOptions {
+  seedIfEmpty?: boolean
+  defaultCollections?: Collection[]
+  migrateFromLegacyFile?: string
+  actorProvider?: () => { id: string; name: string }
+  globalConfigHooks?: GlobalConfigHooks
+  onRevisionChanged?: (revision: number, entry: OpLogEntry) => void
 }
 
 export interface UpsertDocumentInput {
@@ -51,73 +80,481 @@ export function detectFormatFromPath(filePath: string): DocumentFormat {
   return 'text'
 }
 
+function safeShardFilename(docId: string): string {
+  const sanitized = docId.replace(/[^a-zA-Z0-9._-]/g, '_')
+  return `${sanitized || 'doc'}.json`
+}
+
+function writeJsonAtomic(filePath: string, data: unknown): void {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true })
+  const tmpPath = `${filePath}.${process.pid}.${Math.random().toString(36).slice(2, 7)}.tmp`
+  fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf-8')
+  fs.renameSync(tmpPath, filePath)
+}
+
+export function mergeMcpConfigWithDefaults(loaded?: McpServerConfig): McpServerConfig {
+  if (!loaded) return structuredClone(DEFAULT_MCP_CONFIG)
+  const existingTools = new Map((loaded.tools ?? []).map((t) => [t.name, t]))
+  const mergedTools = DEFAULT_MCP_CONFIG.tools.map((def) => {
+    const prev = existingTools.get(def.name)
+    return prev ? { ...def, enabled: prev.enabled } : { ...def }
+  })
+  return {
+    ...structuredClone(DEFAULT_MCP_CONFIG),
+    ...loaded,
+    tools: mergedTools
+  }
+}
+
 /**
- * 本地原子化持久化存储：管理知识集、文档、切片索引、知识星图与 MCP 配置/日志。
- * 同时供 Electron 主进程与独立 stdio MCP Server 共享同一份本地索引文件。
+ * 本地零原生依赖的分片目录 + OpLog 原子化持久化存储：
+ * - `manifest.json`: 知识集、RAG 档案、废纸篓、当前 revision
+ * - `docs/<docId>.json`: 单篇文档独立分片
+ * - `chunks/<docId>.json`: 单篇文档的切片与向量分片
+ * - `oplog.jsonl`: 追加写入的结构化操作日志，支撑后续局域网增量同步与审计
+ *
+ * 自动兼容并无损迁移旧版单文件 `waterproof-index.json`。
  */
 export class KnowledgeStore {
-  private readonly storeFilePath: string
+  private readonly storageDir: string
+  private readonly manifestPath: string
+  private readonly docsDir: string
+  private readonly chunksDir: string
+  private readonly opLogPath: string
+  private readonly legacyStoreFilePath: string
+  private readonly defaultCollections: Collection[]
+  private readonly globalConfigHooks?: GlobalConfigHooks
+  private readonly actorProvider?: () => { id: string; name: string }
+  private readonly onRevisionChanged?: (revision: number, entry: OpLogEntry) => void
+
   private state: PersistedState
+  private revision = 0
   private graph: ConstellationGraph
 
-  constructor(dataDir: string, options: { seedIfEmpty?: boolean } = {}) {
-    fs.mkdirSync(dataDir, { recursive: true })
-    this.storeFilePath = path.join(dataDir, 'waterproof-index.json')
+  constructor(dataDir: string, options: KnowledgeStoreOptions = {}) {
+    this.storageDir = dataDir
+    this.manifestPath = path.join(dataDir, 'manifest.json')
+    this.docsDir = path.join(dataDir, 'docs')
+    this.chunksDir = path.join(dataDir, 'chunks')
+    this.opLogPath = path.join(dataDir, 'oplog.jsonl')
+    this.legacyStoreFilePath =
+      options.migrateFromLegacyFile ?? path.join(dataDir, 'waterproof-index.json')
+    this.defaultCollections = options.defaultCollections
+      ? structuredClone(options.defaultCollections)
+      : structuredClone(DEFAULT_COLLECTIONS)
+    this.globalConfigHooks = options.globalConfigHooks
+    this.actorProvider = options.actorProvider
+    this.onRevisionChanged = options.onRevisionChanged
+
+    fs.mkdirSync(this.storageDir, { recursive: true })
+    fs.mkdirSync(this.docsDir, { recursive: true })
+    fs.mkdirSync(this.chunksDir, { recursive: true })
+
     const seedIfEmpty = options.seedIfEmpty ?? true
 
-    if (fs.existsSync(this.storeFilePath)) {
-      try {
-        const raw = fs.readFileSync(this.storeFilePath, 'utf-8')
-        const parsed = JSON.parse(raw) as PersistedState
-        this.state = {
-          version: parsed.version ?? 1,
-          collections: parsed.collections ?? structuredClone(DEFAULT_COLLECTIONS),
-          documents: parsed.documents ?? [],
-          chunks: parsed.chunks ?? [],
-          mcpConfig: this.mergeMcpConfig(parsed.mcpConfig),
-          mcpLogs: parsed.mcpLogs ?? [],
-          ragProfile: { ...DEFAULT_RAG_PROFILE, ...(parsed.ragProfile ?? {}) },
-          trash: parsed.trash ?? []
-        }
-      } catch {
-        this.state = this.createEmptyState()
-      }
+    if (fs.existsSync(this.manifestPath)) {
+      this.state = this.loadShardedState()
+    } else if (fs.existsSync(this.legacyStoreFilePath)) {
+      this.state = this.migrateFromLegacySingleFile(this.legacyStoreFilePath)
     } else {
       this.state = this.createEmptyState()
+      this.revision = 1
       if (seedIfEmpty) {
         this.seedDemoData()
       } else {
-        this.save()
+        this.saveAllShards()
       }
     }
 
     this.graph = buildConstellationGraph(this.state.documents, this.state.chunks)
   }
 
-  private mergeMcpConfig(loaded?: McpServerConfig): McpServerConfig {
-    if (!loaded) return structuredClone(DEFAULT_MCP_CONFIG)
-    const existingTools = new Map((loaded.tools ?? []).map((t) => [t.name, t]))
-    const mergedTools = DEFAULT_MCP_CONFIG.tools.map((def) => {
-      const prev = existingTools.get(def.name)
-      return prev ? { ...def, enabled: prev.enabled } : { ...def }
-    })
+  private createEmptyState(): PersistedState {
     return {
-      ...structuredClone(DEFAULT_MCP_CONFIG),
-      ...loaded,
-      tools: mergedTools
+      version: 2,
+      revision: 1,
+      collections: structuredClone(this.defaultCollections),
+      documents: [],
+      chunks: [],
+      mcpConfig: this.globalConfigHooks
+        ? this.globalConfigHooks.getMcpConfig()
+        : structuredClone(DEFAULT_MCP_CONFIG),
+      mcpLogs: this.globalConfigHooks ? this.globalConfigHooks.getMcpLogs() : [],
+      ragProfile: structuredClone(DEFAULT_RAG_PROFILE),
+      trash: []
     }
   }
 
-  private createEmptyState(): PersistedState {
+  private loadShardedState(): PersistedState {
+    try {
+      const raw = fs.readFileSync(this.manifestPath, 'utf-8')
+      const manifest = JSON.parse(raw) as Partial<ShardedManifest>
+      this.revision = typeof manifest.revision === 'number' && manifest.revision >= 0
+        ? manifest.revision
+        : 1
+
+      const documents: DocumentRecord[] = []
+      if (fs.existsSync(this.docsDir)) {
+        for (const file of fs.readdirSync(this.docsDir)) {
+          if (!file.endsWith('.json')) continue
+          try {
+            const docRaw = fs.readFileSync(path.join(this.docsDir, file), 'utf-8')
+            const doc = JSON.parse(docRaw) as DocumentRecord
+            if (doc && doc.id) documents.push(doc)
+          } catch {
+            // 跳过损坏分片
+          }
+        }
+      }
+
+      const chunks: ChunkRecord[] = []
+      if (fs.existsSync(this.chunksDir)) {
+        for (const file of fs.readdirSync(this.chunksDir)) {
+          if (!file.endsWith('.json')) continue
+          try {
+            const chunkRaw = fs.readFileSync(path.join(this.chunksDir, file), 'utf-8')
+            const list = JSON.parse(chunkRaw) as ChunkRecord[]
+            if (Array.isArray(list)) chunks.push(...list)
+          } catch {
+            // 跳过损坏切片分片
+          }
+        }
+      }
+
+      return {
+        version: manifest.version ?? 2,
+        revision: this.revision,
+        collections: manifest.collections ?? structuredClone(this.defaultCollections),
+        documents,
+        chunks,
+        mcpConfig: this.globalConfigHooks
+          ? this.globalConfigHooks.getMcpConfig()
+          : mergeMcpConfigWithDefaults(manifest.mcpConfig),
+        mcpLogs: this.globalConfigHooks
+          ? this.globalConfigHooks.getMcpLogs()
+          : (manifest.mcpLogs ?? []),
+        ragProfile: { ...DEFAULT_RAG_PROFILE, ...(manifest.ragProfile ?? {}) },
+        trash: manifest.trash ?? []
+      }
+    } catch {
+      this.revision = 1
+      return this.createEmptyState()
+    }
+  }
+
+  private migrateFromLegacySingleFile(legacyPath: string): PersistedState {
+    try {
+      const raw = fs.readFileSync(legacyPath, 'utf-8')
+      const parsed = JSON.parse(raw) as PersistedState
+      const mergedMcp = mergeMcpConfigWithDefaults(parsed.mcpConfig)
+      const legacyLogs = parsed.mcpLogs ?? []
+      if (this.globalConfigHooks) {
+        this.globalConfigHooks.saveMcpConfig(mergedMcp)
+        this.globalConfigHooks.saveMcpLogs(legacyLogs)
+      }
+      this.revision = parsed.revision ?? 1
+      const state: PersistedState = {
+        version: 2,
+        revision: this.revision,
+        collections: parsed.collections ?? structuredClone(this.defaultCollections),
+        documents: parsed.documents ?? [],
+        chunks: parsed.chunks ?? [],
+        mcpConfig: mergedMcp,
+        mcpLogs: legacyLogs,
+        ragProfile: { ...DEFAULT_RAG_PROFILE, ...(parsed.ragProfile ?? {}) },
+        trash: parsed.trash ?? []
+      }
+      this.state = state
+      this.saveAllShards()
+      this.appendOpLogEntry(
+        'workspace.create',
+        `从旧版单文件索引无损迁移 (${state.documents.length} 篇文档, ${state.chunks.length} 个切片)`,
+        undefined,
+        false
+      )
+      return state
+    } catch {
+      this.revision = 1
+      const fallback = this.createEmptyState()
+      this.state = fallback
+      this.saveAllShards()
+      return fallback
+    }
+  }
+
+  private appendOpLogEntry(
+    action: OpLogAction,
+    summary: string,
+    entityId?: string,
+    bumpRevision = true
+  ): OpLogEntry {
+    if (bumpRevision) {
+      this.revision += 1
+      this.state.revision = this.revision
+    }
+    const actor = this.actorProvider?.() ?? { id: 'local', name: '本地用户' }
+    const entry: OpLogEntry = {
+      revision: this.revision,
+      id: `op-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      timestamp: new Date().toISOString(),
+      actorId: actor.id,
+      actorName: actor.name,
+      action,
+      entityId,
+      summary
+    }
+    try {
+      fs.appendFileSync(this.opLogPath, `${JSON.stringify(entry)}\n`, 'utf-8')
+    } catch {
+      // 忽略日志追加受限场景
+    }
+    if (bumpRevision) {
+      this.onRevisionChanged?.(this.revision, entry)
+    }
+    return entry
+  }
+
+  private saveManifest(): void {
+    const manifest: ShardedManifest = {
+      version: 2,
+      revision: this.revision,
+      collections: this.state.collections,
+      ragProfile: this.state.ragProfile ?? structuredClone(DEFAULT_RAG_PROFILE),
+      trash: this.state.trash ?? []
+    }
+    if (!this.globalConfigHooks) {
+      manifest.mcpConfig = this.state.mcpConfig
+      manifest.mcpLogs = this.state.mcpLogs
+    }
+    writeJsonAtomic(this.manifestPath, manifest)
+  }
+
+  private saveDocumentShard(docId: string): void {
+    const doc = this.state.documents.find((d) => d.id === docId)
+    const fileName = safeShardFilename(docId)
+    const docPath = path.join(this.docsDir, fileName)
+    const chunkPath = path.join(this.chunksDir, fileName)
+
+    if (!doc) {
+      if (fs.existsSync(docPath)) fs.unlinkSync(docPath)
+      if (fs.existsSync(chunkPath)) fs.unlinkSync(chunkPath)
+      return
+    }
+
+    writeJsonAtomic(docPath, doc)
+    const docChunks = this.state.chunks.filter((c) => c.docId === docId)
+    writeJsonAtomic(chunkPath, docChunks)
+  }
+
+  private removeDocumentShard(docId: string): void {
+    const fileName = safeShardFilename(docId)
+    const docPath = path.join(this.docsDir, fileName)
+    const chunkPath = path.join(this.chunksDir, fileName)
+    if (fs.existsSync(docPath)) fs.unlinkSync(docPath)
+    if (fs.existsSync(chunkPath)) fs.unlinkSync(chunkPath)
+  }
+
+  private saveAllShards(): void {
+    fs.mkdirSync(this.docsDir, { recursive: true })
+    fs.mkdirSync(this.chunksDir, { recursive: true })
+
+    const activeFiles = new Set<string>()
+    const chunksByDoc = new Map<string, ChunkRecord[]>()
+    for (const chunk of this.state.chunks) {
+      const arr = chunksByDoc.get(chunk.docId)
+      if (arr) arr.push(chunk)
+      else chunksByDoc.set(chunk.docId, [chunk])
+    }
+
+    for (const doc of this.state.documents) {
+      const fileName = safeShardFilename(doc.id)
+      activeFiles.add(fileName)
+      writeJsonAtomic(path.join(this.docsDir, fileName), doc)
+      writeJsonAtomic(path.join(this.chunksDir, fileName), chunksByDoc.get(doc.id) ?? [])
+    }
+
+    // 清理不再存在的旧分片
+    for (const dir of [this.docsDir, this.chunksDir]) {
+      for (const file of fs.readdirSync(dir)) {
+        if (file.endsWith('.json') && !activeFiles.has(file)) {
+          fs.unlinkSync(path.join(dir, file))
+        }
+      }
+    }
+
+    this.saveManifest()
+  }
+
+  public getStorageDir(): string {
+    return this.storageDir
+  }
+
+  public getStoreFilePath(): string {
+    return this.manifestPath
+  }
+
+  public getRevision(): number {
+    return this.revision
+  }
+
+  public getOpLog(limit = 60, sinceRevision?: number): OpLogEntry[] {
+    if (!fs.existsSync(this.opLogPath)) return []
+    try {
+      const lines = fs
+        .readFileSync(this.opLogPath, 'utf-8')
+        .split('\n')
+        .map((l) => l.trim())
+        .filter(Boolean)
+      const entries: OpLogEntry[] = []
+      for (const line of lines) {
+        try {
+          const item = JSON.parse(line) as OpLogEntry
+          if (sinceRevision !== undefined && item.revision <= sinceRevision) continue
+          entries.push(item)
+        } catch {
+          // 跳过格式异常行
+        }
+      }
+      entries.reverse()
+      return limit > 0 ? entries.slice(0, limit) : entries
+    } catch {
+      return []
+    }
+  }
+
+  /**
+   * 外部模块（如成员管理/变更请求）写入一条带自定义操作者的 OpLog 修订记录。
+   */
+  public recordOpLog(
+    action: OpLogAction,
+    summary: string,
+    entityId?: string,
+    actorOverride?: { id: string; name: string }
+  ): OpLogEntry {
+    this.revision += 1
+    this.state.revision = this.revision
+    const actor = actorOverride ?? this.actorProvider?.() ?? { id: 'local', name: '本地用户' }
+    const entry: OpLogEntry = {
+      revision: this.revision,
+      id: `op-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      timestamp: new Date().toISOString(),
+      actorId: actor.id,
+      actorName: actor.name,
+      action,
+      entityId,
+      summary
+    }
+    try {
+      fs.appendFileSync(this.opLogPath, `${JSON.stringify(entry)}\n`, 'utf-8')
+    } catch {
+      // 忽略日志追加受限场景
+    }
+    this.saveManifest()
+    this.onRevisionChanged?.(this.revision, entry)
+    return entry
+  }
+
+  /**
+   * 将远端 Host 下发的快照增量合并到本地镜像分片库：
+   * 仅对内容/路径/标题发生变化的文档重新切片并写分片，未变更文档复用本机已有切片与向量。
+   */
+  public async applyRemoteSnapshot(
+    payload: {
+      revision: number
+      collections: Collection[]
+      documents: DocumentRecord[]
+      ragProfile?: RagProfile
+      oplog?: OpLogEntry[]
+    },
+    embedBatch?: (texts: string[]) => Promise<{ vectors: number[][]; modelId: string } | null>
+  ): Promise<{ changedDocs: number; removedDocs: number; revision: number }> {
+    const profile = payload.ragProfile
+      ? { ...DEFAULT_RAG_PROFILE, ...payload.ragProfile }
+      : this.getRagProfile()
+    this.state.ragProfile = profile
+    this.state.collections = structuredClone(payload.collections)
+
+    const existingDocMap = new Map(this.state.documents.map((d) => [d.id, d]))
+    const incomingIds = new Set(payload.documents.map((d) => d.id))
+
+    let removedDocs = 0
+    for (const oldDoc of this.state.documents) {
+      if (!incomingIds.has(oldDoc.id)) {
+        this.removeDocumentShard(oldDoc.id)
+        removedDocs += 1
+      }
+    }
+
+    const nextDocuments: DocumentRecord[] = []
+    const unchangedDocIds = new Set<string>()
+    const changedDocsList: DocumentRecord[] = []
+    const newChunksToEmbed: ChunkRecord[] = []
+
+    for (const remoteDoc of payload.documents) {
+      const prev = existingDocMap.get(remoteDoc.id)
+      const isSame =
+        prev &&
+        prev.content === remoteDoc.content &&
+        prev.title === remoteDoc.title &&
+        prev.path === remoteDoc.path &&
+        prev.collectionId === remoteDoc.collectionId &&
+        this.state.chunks.some((c) => c.docId === remoteDoc.id)
+
+      if (isSame) {
+        nextDocuments.push(prev)
+        unchangedDocIds.add(remoteDoc.id)
+      } else {
+        const { entities, tags } = extractEntitiesAndTags(remoteDoc.content)
+        const docCopy: DocumentRecord = {
+          ...structuredClone(remoteDoc),
+          entities,
+          tags,
+          indexedAt: new Date().toISOString()
+        }
+        nextDocuments.push(docCopy)
+        changedDocsList.push(docCopy)
+        const chunks = chunkDocument(docCopy, {
+          targetTokens: profile.targetTokens,
+          overlapLines: profile.overlapLines
+        })
+        newChunksToEmbed.push(...chunks)
+      }
+    }
+
+    if (embedBatch && newChunksToEmbed.length > 0) {
+      const texts = newChunksToEmbed.map(
+        (c) => `${c.docTitle} ${c.headingPath.join(' ')}\n${c.content}`
+      )
+      const embRes = await embedBatch(texts).catch(() => null)
+      if (embRes && embRes.vectors.length === newChunksToEmbed.length) {
+        newChunksToEmbed.forEach((c, idx) => {
+          c.vector = embRes.vectors[idx]
+        })
+      }
+    }
+
+    const preservedChunks = this.state.chunks.filter((c) => unchangedDocIds.has(c.docId))
+    this.state.documents = nextDocuments
+    this.state.chunks = [...preservedChunks, ...newChunksToEmbed]
+    this.revision = Math.max(this.revision, payload.revision)
+    this.state.revision = this.revision
+
+    if (payload.oplog && payload.oplog.length > 0) {
+      const chronological = [...payload.oplog].sort((a, b) => a.revision - b.revision)
+      const lines = chronological.map((e) => JSON.stringify(e)).join('\n') + '\n'
+      fs.writeFileSync(this.opLogPath, lines, 'utf-8')
+    }
+
+    for (const doc of changedDocsList) {
+      this.saveDocumentShard(doc.id)
+    }
+    this.rebuildGraph()
+    this.saveManifest()
+
     return {
-      version: 1,
-      collections: structuredClone(DEFAULT_COLLECTIONS),
-      documents: [],
-      chunks: [],
-      mcpConfig: structuredClone(DEFAULT_MCP_CONFIG),
-      mcpLogs: [],
-      ragProfile: structuredClone(DEFAULT_RAG_PROFILE),
-      trash: []
+      changedDocs: changedDocsList.length,
+      removedDocs,
+      revision: this.revision
     }
   }
 
@@ -149,72 +586,57 @@ export class KnowledgeStore {
       this.state.chunks.push(...chunkDocument(doc))
     }
 
-    if (this.state.mcpLogs.length === 0) {
-      this.state.mcpLogs = [
-        {
-          id: 'log-seed-1',
-          timestamp: now,
-          clientName: 'Cursor IDE',
-          transport: 'http',
+    const existingLogs = this.getMcpLogs()
+    if (existingLogs.length === 0) {
+      const seedLog: McpCallLog = {
+        id: 'log-seed-1',
+        timestamp: now,
+        clientName: 'Cursor IDE',
+        transport: 'http',
+        method: 'tools/call',
+        toolName: 'search_knowledge',
+        paramsSummary: '"token 刷新怎么处理？"',
+        requestPayload: {
+          jsonrpc: '2.0',
           method: 'tools/call',
-          toolName: 'search_knowledge',
-          paramsSummary: '"token 刷新怎么处理？"',
-          requestPayload: {
-            jsonrpc: '2.0',
-            method: 'tools/call',
-            params: {
-              name: 'search_knowledge',
-              arguments: { query: 'token 刷新怎么处理？', top_k: 4 }
-            }
-          },
-          responsePayload: {
-            disambiguatedEntity: 'Refresh Token',
-            rerankModel: 'local-cross-feature-v1',
-            hits: 3
-          },
-          latencyMs: 14,
-          status: 'ok',
-          resultSummary: '3 chunks · Rerank 0.97'
-        }
-      ]
+          params: {
+            name: 'search_knowledge',
+            arguments: { query: 'token 刷新怎么处理？', top_k: 4 }
+          }
+        },
+        responsePayload: {
+          disambiguatedEntity: 'Refresh Token',
+          rerankModel: 'local-cross-feature-v1',
+          hits: 3
+        },
+        latencyMs: 14,
+        status: 'ok',
+        resultSummary: '3 chunks · Rerank 0.97'
+      }
+      this.state.mcpLogs = [seedLog]
+      this.globalConfigHooks?.saveMcpLogs(this.state.mcpLogs)
     }
 
     this.rebuildGraph()
-    this.save()
+    this.appendOpLogEntry('kb.reset', `初始化示例知识库 (${this.state.documents.length} 篇文档)`)
+    this.saveAllShards()
   }
 
   /**
    * 从磁盘重新加载（用于 stdio 进程或跨进程同步最新索引）。
    */
   public reload(): void {
-    if (!fs.existsSync(this.storeFilePath)) return
-    const raw = fs.readFileSync(this.storeFilePath, 'utf-8')
-    const parsed = JSON.parse(raw) as PersistedState
-    this.state = {
-      version: parsed.version ?? 1,
-      collections: parsed.collections ?? [],
-      documents: parsed.documents ?? [],
-      chunks: parsed.chunks ?? [],
-      mcpConfig: this.mergeMcpConfig(parsed.mcpConfig),
-      mcpLogs: parsed.mcpLogs ?? [],
-      ragProfile: { ...DEFAULT_RAG_PROFILE, ...(parsed.ragProfile ?? {}) },
-      trash: parsed.trash ?? []
+    if (fs.existsSync(this.manifestPath)) {
+      this.state = this.loadShardedState()
+      this.rebuildGraph()
+    } else if (fs.existsSync(this.legacyStoreFilePath)) {
+      this.state = this.migrateFromLegacySingleFile(this.legacyStoreFilePath)
+      this.rebuildGraph()
     }
-    this.rebuildGraph()
-  }
-
-  public getStoreFilePath(): string {
-    return this.storeFilePath
   }
 
   private rebuildGraph(): void {
     this.graph = buildConstellationGraph(this.state.documents, this.state.chunks)
-  }
-
-  private save(): void {
-    const tmpPath = `${this.storeFilePath}.tmp`
-    fs.writeFileSync(tmpPath, JSON.stringify(this.state, null, 2), 'utf-8')
-    fs.renameSync(tmpPath, this.storeFilePath)
   }
 
   public getCollections(): Collection[] {
@@ -266,7 +688,8 @@ export class KnowledgeStore {
       const merged = Array.from(new Set([...(c.folders ?? []), ...ancestors])).sort()
       return { ...c, folders: merged }
     })
-    this.save()
+    this.appendOpLogEntry('folder.create', `新建目录 ${ancestors[ancestors.length - 1]}`, collectionId)
+    this.saveManifest()
     return this.state.collections
   }
 
@@ -306,7 +729,9 @@ export class KnowledgeStore {
     }
 
     this.rebuildGraph()
-    this.save()
+    this.appendOpLogEntry('document.move', `移动文档 ${doc.title} → ${nextPath}`, docId)
+    this.saveDocumentShard(docId)
+    this.saveManifest()
     return {
       document: updatedDoc,
       chunks: this.getChunks(docId)
@@ -338,7 +763,8 @@ export class KnowledgeStore {
       )
       return { ...c, folders: nextFolders }
     })
-    this.save()
+    this.appendOpLogEntry('folder.delete', `删除目录 ${clean} (含 ${targetDocs.length} 篇文档)`, collectionId)
+    this.saveManifest()
     return {
       deletedDocs: targetDocs.length,
       collections: this.state.collections
@@ -349,13 +775,18 @@ export class KnowledgeStore {
     this.state.collections = this.state.collections.map((c) =>
       c.id === collectionId ? { ...c, mcpExposed: exposed } : c
     )
-    this.save()
+    this.appendOpLogEntry(
+      'collection.update',
+      `${exposed ? '开启' : '关闭'}知识集 MCP 暴露`,
+      collectionId
+    )
+    this.saveManifest()
     return this.state.collections
   }
 
   public createCollection(name: string, description = '', mcpExposed = true): Collection {
     const col: Collection = {
-      id: `col-${Date.now().toString(36)}`,
+      id: `col-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
       name: name.trim(),
       description: description.trim() || '自定义本地知识集',
       color: '#7C8CFF',
@@ -363,7 +794,8 @@ export class KnowledgeStore {
       createdAt: new Date().toISOString()
     }
     this.state.collections.push(col)
-    this.save()
+    this.appendOpLogEntry('collection.create', `创建知识集「${col.name}」`, col.id)
+    this.saveManifest()
     return col
   }
 
@@ -400,8 +832,17 @@ export class KnowledgeStore {
       (c) => c.collectionId !== collectionId && !removedDocIds.has(c.docId)
     )
 
+    for (const docId of removedDocIds) {
+      this.removeDocumentShard(docId)
+    }
+
     this.rebuildGraph()
-    this.save()
+    this.appendOpLogEntry(
+      'collection.delete',
+      `删除知识集「${targetCol.name}」(归档 ${removedDocs.length} 篇文档)`,
+      collectionId
+    )
+    this.saveManifest()
     return {
       deleted: true,
       deletedDocs: removedDocs.length,
@@ -466,7 +907,10 @@ export class KnowledgeStore {
         (d) => d.path === normalizedPath && d.collectionId === input.collectionId
       )
 
-    const id = existing?.id ?? input.id ?? `doc-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
+    const id =
+      existing?.id ??
+      input.id ??
+      `doc-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
     const { entities, tags } = extractEntitiesAndTags(input.content)
 
     const doc: DocumentRecord = {
@@ -488,17 +932,17 @@ export class KnowledgeStore {
       targetTokens: profile.targetTokens,
       overlapLines: profile.overlapLines
     })
-    this.state.documents = [
-      ...this.state.documents.filter((d) => d.id !== id),
-      doc
-    ]
-    this.state.chunks = [
-      ...this.state.chunks.filter((c) => c.docId !== id),
-      ...newChunks
-    ]
+    this.state.documents = [...this.state.documents.filter((d) => d.id !== id), doc]
+    this.state.chunks = [...this.state.chunks.filter((c) => c.docId !== id), ...newChunks]
 
     this.rebuildGraph()
-    this.save()
+    this.appendOpLogEntry(
+      'document.upsert',
+      `${existing ? '更新' : '新增'}文档 ${doc.title} (${newChunks.length} chunks)`,
+      id
+    )
+    this.saveDocumentShard(id)
+    this.saveManifest()
     return { document: doc, chunks: newChunks }
   }
 
@@ -586,7 +1030,19 @@ export class KnowledgeStore {
     ]
 
     this.rebuildGraph()
-    this.save()
+    const summary =
+      stagedDocs.length === 1
+        ? `写入文档 ${stagedDocs[0].title} (${stagedChunks.length} chunks)`
+        : `批量写入 ${stagedDocs.length} 篇文档 (${stagedChunks.length} chunks)`
+    this.appendOpLogEntry(
+      'document.upsert',
+      summary,
+      stagedDocs.length === 1 ? stagedDocs[0].id : undefined
+    )
+    for (const doc of stagedDocs) {
+      this.saveDocumentShard(doc.id)
+    }
+    this.saveManifest()
 
     return {
       documents: stagedDocs,
@@ -615,8 +1071,10 @@ export class KnowledgeStore {
 
     this.state.documents = this.state.documents.filter((d) => d.id !== docId)
     this.state.chunks = this.state.chunks.filter((c) => c.docId !== docId)
+    this.removeDocumentShard(docId)
     this.rebuildGraph()
-    this.save()
+    this.appendOpLogEntry('document.delete', `删除文档 ${targetDoc.title} (已移入废纸篓)`, docId)
+    this.saveManifest()
     return true
   }
 
@@ -636,6 +1094,7 @@ export class KnowledgeStore {
     }
 
     let restoredDocs = 0
+    const touchedDocIds: string[] = []
 
     if (item.kind === 'collection') {
       const colExists = this.state.collections.some((c) => c.id === item.collection.id)
@@ -649,6 +1108,7 @@ export class KnowledgeStore {
         if (!existingDocIds.has(doc.id)) {
           this.state.documents.push(structuredClone(doc))
           existingDocIds.add(doc.id)
+          touchedDocIds.push(doc.id)
           restoredDocs++
         }
       }
@@ -691,12 +1151,21 @@ export class KnowledgeStore {
       this.state.chunks.push(
         ...item.chunks.map((c) => ({ ...structuredClone(c), collectionId: targetColId }))
       )
+      touchedDocIds.push(restoredDoc.id)
       restoredDocs = 1
     }
 
     this.state.trash = list.filter((t) => t.id !== trashId)
     this.rebuildGraph()
-    this.save()
+    this.appendOpLogEntry(
+      'trash.restore',
+      `从废纸篓还原 ${item.kind === 'collection' ? '知识集' : '文档'} (${restoredDocs} 篇文档)`,
+      trashId
+    )
+    for (const id of touchedDocIds) {
+      this.saveDocumentShard(id)
+    }
+    this.saveManifest()
     return { restored: true, kind: item.kind, restoredDocs }
   }
 
@@ -705,7 +1174,7 @@ export class KnowledgeStore {
     const next = list.filter((t) => t.id !== trashId)
     if (next.length === list.length) return false
     this.state.trash = next
-    this.save()
+    this.saveManifest()
     return true
   }
 
@@ -713,7 +1182,7 @@ export class KnowledgeStore {
     const count = (this.state.trash ?? []).length
     if (count === 0) return 0
     this.state.trash = []
-    this.save()
+    this.saveManifest()
     return count
   }
 
@@ -754,35 +1223,62 @@ export class KnowledgeStore {
   }
 
   public getMcpConfig(): McpServerConfig {
+    if (this.globalConfigHooks) {
+      return this.globalConfigHooks.getMcpConfig()
+    }
     return this.state.mcpConfig
   }
 
   public updateMcpConfig(partial: Partial<McpServerConfig>): McpServerConfig {
-    this.state.mcpConfig = { ...this.state.mcpConfig, ...partial }
-    this.save()
-    return this.state.mcpConfig
+    const next = { ...this.getMcpConfig(), ...partial }
+    this.state.mcpConfig = next
+    if (this.globalConfigHooks) {
+      this.globalConfigHooks.saveMcpConfig(next)
+    } else {
+      this.saveManifest()
+    }
+    return next
   }
 
   public toggleMcpTool(toolName: McpToolName, enabled: boolean): McpServerConfig {
-    this.state.mcpConfig.tools = this.state.mcpConfig.tools.map((t) =>
-      t.name === toolName ? { ...t, enabled } : t
-    )
-    this.save()
-    return this.state.mcpConfig
+    const current = this.getMcpConfig()
+    const next: McpServerConfig = {
+      ...current,
+      tools: current.tools.map((t) => (t.name === toolName ? { ...t, enabled } : t))
+    }
+    this.state.mcpConfig = next
+    if (this.globalConfigHooks) {
+      this.globalConfigHooks.saveMcpConfig(next)
+    } else {
+      this.saveManifest()
+    }
+    return next
   }
 
   public getMcpLogs(): McpCallLog[] {
+    if (this.globalConfigHooks) {
+      return this.globalConfigHooks.getMcpLogs()
+    }
     return this.state.mcpLogs
   }
 
   public appendMcpLog(log: McpCallLog): void {
-    this.state.mcpLogs = [log, ...this.state.mcpLogs].slice(0, 120)
-    this.save()
+    const next = [log, ...this.getMcpLogs()].slice(0, 120)
+    this.state.mcpLogs = next
+    if (this.globalConfigHooks) {
+      this.globalConfigHooks.saveMcpLogs(next)
+    } else {
+      this.saveManifest()
+    }
   }
 
   public clearMcpLogs(): void {
     this.state.mcpLogs = []
-    this.save()
+    if (this.globalConfigHooks) {
+      this.globalConfigHooks.saveMcpLogs([])
+    } else {
+      this.saveManifest()
+    }
   }
 
   /**
@@ -791,9 +1287,10 @@ export class KnowledgeStore {
   public clearAllKnowledgeData(): void {
     this.state.documents = []
     this.state.chunks = []
-    this.state.mcpLogs = []
+    this.clearMcpLogs()
     this.rebuildGraph()
-    this.save()
+    this.appendOpLogEntry('kb.clear', '清空当前工作区全部文档与索引')
+    this.saveAllShards()
   }
 
   public getRagProfile(): RagProfile {
@@ -806,7 +1303,8 @@ export class KnowledgeStore {
       ...partial,
       updatedAt: new Date().toISOString()
     }
-    this.save()
+    this.appendOpLogEntry('rag.profile_update', partial.note || '更新 RAG 检索与切片配置')
+    this.saveManifest()
     return this.state.ragProfile
   }
 
@@ -889,7 +1387,7 @@ export class KnowledgeStore {
           ...c,
           vector: res.vectors[idx]
         }))
-        this.save()
+        this.saveAllShards()
         return {
           docCount: this.state.documents.length,
           chunkCount: chunks.length,
@@ -904,7 +1402,7 @@ export class KnowledgeStore {
       ...c,
       vector: embedLocalText(inputs[idx])
     }))
-    this.save()
+    this.saveAllShards()
     return {
       docCount: this.state.documents.length,
       chunkCount: chunks.length,
