@@ -417,6 +417,7 @@ export default function App() {
               workspaceRole={activeWorkspace.myRole}
               workspaceRevision={snapshot.revision}
               onSelectDoc={setSelectedDocId}
+              onSelectCollection={setSelectedCollectionId}
               onImportFiles={async (colId, targetFolder) => {
                 await window.waterproof.kb.importFilesDialog(colId, targetFolder)
                 await refreshAll()
@@ -429,12 +430,32 @@ export default function App() {
                 await window.waterproof.kb.createFolder(colId, folderPath)
                 await refreshAll()
               }}
+              onRenameFolder={async (colId, oldFolderPath, newFolderPath) => {
+                await window.waterproof.kb.renameFolder(colId, oldFolderPath, newFolderPath)
+                await refreshAll()
+              }}
               onDeleteFolder={async (colId, folderPath) => {
                 await window.waterproof.kb.deleteFolder(colId, folderPath)
                 await refreshAll()
               }}
               onMoveDocument={async (docId, targetFolderPath) => {
                 await window.waterproof.kb.moveDocument(docId, targetFolderPath)
+                await refreshAll()
+              }}
+              onMoveDocumentTo={async (docId, targetCollectionId, targetFolderPath) => {
+                await window.waterproof.kb.moveDocumentTo(
+                  docId,
+                  targetCollectionId,
+                  targetFolderPath
+                )
+                await refreshAll()
+              }}
+              onRenameDocument={async (docId, newTitle, newFileName) => {
+                await window.waterproof.kb.renameDocument(docId, newTitle, newFileName)
+                await refreshAll()
+              }}
+              onRestoreDocVersion={async (docId, versionId) => {
+                await window.waterproof.kb.restoreDocVersion(docId, versionId)
                 await refreshAll()
               }}
               onUpsertDoc={async (input) => {

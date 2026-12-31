@@ -532,7 +532,14 @@ export class CollabSyncClient {
 
   public async remoteUpsertDocument(
     workspaceId: string,
-    input: { id?: string; collectionId: string; title: string; path: string; content: string }
+    input: {
+      id?: string
+      collectionId: string
+      title: string
+      path: string
+      content: string
+      versionSummary?: string
+    }
   ): Promise<{ document: import('../core/types').DocumentRecord; chunks: import('../core/types').ChunkRecord[] }> {
     const hostUrl = this.getRemoteHostUrl(workspaceId)
     const pathname = `/collab/v1/projects/${encodeURIComponent(workspaceId)}/documents/upsert`
@@ -567,17 +574,131 @@ export class CollabSyncClient {
     return true
   }
 
-  public async remoteMoveDocument(workspaceId: string, docId: string, targetFolderPath: string) {
+  public async remoteMoveDocument(
+    workspaceId: string,
+    docId: string,
+    targetFolderPath: string,
+    targetCollectionId?: string
+  ) {
     const hostUrl = this.getRemoteHostUrl(workspaceId)
     const pathname = `/collab/v1/projects/${encodeURIComponent(workspaceId)}/documents/move`
     const { ok, data } = await this.signedFetch<{
       result?: { document: import('../core/types').DocumentRecord; chunks: import('../core/types').ChunkRecord[] }
-    }>(hostUrl, 'POST', pathname, '', { docId, targetFolderPath })
+    }>(hostUrl, 'POST', pathname, '', { docId, targetFolderPath, targetCollectionId })
     if (!ok) {
       throw new Error(data.error || '移动远端文档失败')
     }
     await this.syncWorkspace(workspaceId)
     return data.result ?? null
+  }
+
+  public async remoteRenameDocument(
+    workspaceId: string,
+    docId: string,
+    newTitle: string,
+    newFileName?: string
+  ) {
+    const hostUrl = this.getRemoteHostUrl(workspaceId)
+    const pathname = `/collab/v1/projects/${encodeURIComponent(workspaceId)}/documents/rename`
+    const { ok, data } = await this.signedFetch<{
+      result?: { document: import('../core/types').DocumentRecord; chunks: import('../core/types').ChunkRecord[] }
+    }>(hostUrl, 'POST', pathname, '', { docId, newTitle, newFileName })
+    if (!ok) {
+      throw new Error(data.error || '重命名远端文档失败')
+    }
+    await this.syncWorkspace(workspaceId)
+    return data.result ?? null
+  }
+
+  public async remoteGetDocumentVersions(
+    workspaceId: string,
+    docId: string
+  ): Promise<import('../core/types').DocumentVersionRecord[]> {
+    const hostUrl = this.getRemoteHostUrl(workspaceId)
+    const pathname = `/collab/v1/projects/${encodeURIComponent(workspaceId)}/documents/${encodeURIComponent(docId)}/versions`
+    const { ok, data } = await this.signedFetch<{
+      versions?: import('../core/types').DocumentVersionRecord[]
+    }>(hostUrl, 'GET', pathname)
+    if (!ok) {
+      throw new Error(data.error || '获取远端版本历史失败')
+    }
+    return data.versions ?? []
+  }
+
+  public async remoteTagDocumentVersion(
+    workspaceId: string,
+    docId: string,
+    versionId: string,
+    tag: string
+  ): Promise<import('../core/types').DocumentVersionRecord | null> {
+    const hostUrl = this.getRemoteHostUrl(workspaceId)
+    const pathname = `/collab/v1/projects/${encodeURIComponent(workspaceId)}/documents/${encodeURIComponent(docId)}/versions/${encodeURIComponent(versionId)}/tag`
+    const { ok, data } = await this.signedFetch<{
+      version?: import('../core/types').DocumentVersionRecord | null
+    }>(hostUrl, 'POST', pathname, '', { tag })
+    if (!ok) {
+      throw new Error(data.error || '更新版本标签失败')
+    }
+    return data.version ?? null
+  }
+
+  public async remoteRestoreDocumentVersion(
+    workspaceId: string,
+    docId: string,
+    versionId: string
+  ): Promise<{
+    document: import('../core/types').DocumentRecord
+    chunks: import('../core/types').ChunkRecord[]
+    version: import('../core/types').DocumentVersionRecord
+  } | null> {
+    const hostUrl = this.getRemoteHostUrl(workspaceId)
+    const pathname = `/collab/v1/projects/${encodeURIComponent(workspaceId)}/documents/${encodeURIComponent(docId)}/versions/${encodeURIComponent(versionId)}/restore`
+    const { ok, data } = await this.signedFetch<{
+      document?: import('../core/types').DocumentRecord
+      chunks?: import('../core/types').ChunkRecord[]
+      version?: import('../core/types').DocumentVersionRecord
+    }>(hostUrl, 'POST', pathname, '', {})
+    if (!ok || !data.document || !data.version) {
+      throw new Error(data.error || '回滚远端文档版本失败')
+    }
+    await this.syncWorkspace(workspaceId)
+    return {
+      document: data.document,
+      chunks: this.workspaceManager.getStore(workspaceId).getChunks(data.document.id),
+      version: data.version
+    }
+  }
+
+  public async remoteUploadAsset(
+    workspaceId: string,
+    fileName: string,
+    dataBase64OrDataUrl: string,
+    mimeType?: string
+  ): Promise<import('../core/types').SavedAssetInfo> {
+    const hostUrl = this.getRemoteHostUrl(workspaceId)
+    const pathname = `/collab/v1/projects/${encodeURIComponent(workspaceId)}/assets/upload`
+    const { ok, data } = await this.signedFetch<{
+      asset?: import('../core/types').SavedAssetInfo
+    }>(hostUrl, 'POST', pathname, '', { fileName, data: dataBase64OrDataUrl, mimeType })
+    if (!ok || !data.asset) {
+      throw new Error(data.error || '上传图片到项目组主机失败')
+    }
+    return data.asset
+  }
+
+  public async remoteFetchAsset(
+    workspaceId: string,
+    relativePath: string
+  ): Promise<{ dataUrl: string; mimeType: string; sizeBytes: number } | null> {
+    const clean = relativePath.replace(/\\/g, '/').replace(/^\/+/, '').replace(/^assets\//, '')
+    if (!clean || clean.includes('/') || clean.includes('..')) return null
+    const hostUrl = this.getRemoteHostUrl(workspaceId)
+    const pathname = `/collab/v1/projects/${encodeURIComponent(workspaceId)}/assets/${encodeURIComponent(clean)}`
+    const { ok, data } = await this.signedFetch<{
+      asset?: { dataUrl: string; mimeType: string; sizeBytes: number }
+    }>(hostUrl, 'GET', pathname)
+    if (!ok || !data.asset) return null
+    return data.asset
   }
 
   public async remoteCreateCollection(
@@ -636,6 +757,28 @@ export class CollabSyncClient {
     }
     await this.syncWorkspace(workspaceId)
     return data.collections ?? this.workspaceManager.getStore(workspaceId).getCollections()
+  }
+
+  public async remoteRenameFolder(
+    workspaceId: string,
+    collectionId: string,
+    oldFolderPath: string,
+    newFolderPath: string
+  ) {
+    const hostUrl = this.getRemoteHostUrl(workspaceId)
+    const pathname = `/collab/v1/projects/${encodeURIComponent(workspaceId)}/folders/rename`
+    const { ok, data } = await this.signedFetch<{
+      movedDocs?: number
+      collections?: Collection[]
+    }>(hostUrl, 'POST', pathname, '', { collectionId, oldFolderPath, newFolderPath })
+    if (!ok) {
+      throw new Error(data.error || '重命名远端目录失败')
+    }
+    await this.syncWorkspace(workspaceId)
+    return {
+      movedDocs: data.movedDocs ?? 0,
+      collections: data.collections ?? this.workspaceManager.getStore(workspaceId).getCollections()
+    }
   }
 
   public async remoteDeleteFolder(workspaceId: string, collectionId: string, folderPath: string) {

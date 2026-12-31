@@ -75,16 +75,30 @@ const api: WaterproofApi = {
   kb: {
     getSnapshot: () => ipcRenderer.invoke('kb:getSnapshot'),
     getDocChunks: (docId) => ipcRenderer.invoke('kb:getDocChunks', docId),
+    getDocVersions: (docId) => ipcRenderer.invoke('kb:getDocVersions', docId),
+    tagDocVersion: (docId, versionId, tag) =>
+      ipcRenderer.invoke('kb:tagDocVersion', docId, versionId, tag),
+    restoreDocVersion: (docId, versionId) =>
+      ipcRenderer.invoke('kb:restoreDocVersion', docId, versionId),
     createCollection: (name, description, mcpExposed) =>
       ipcRenderer.invoke('kb:createCollection', name, description, mcpExposed),
     deleteCollection: (collectionId) =>
       ipcRenderer.invoke('kb:deleteCollection', collectionId),
     createFolder: (collectionId, folderPath) =>
       ipcRenderer.invoke('kb:createFolder', collectionId, folderPath),
+    renameFolder: (collectionId, oldFolderPath, newFolderPath) =>
+      ipcRenderer.invoke('kb:renameFolder', collectionId, oldFolderPath, newFolderPath),
     deleteFolder: (collectionId, folderPath) =>
       ipcRenderer.invoke('kb:deleteFolder', collectionId, folderPath),
     moveDocument: (docId, targetFolderPath) =>
       ipcRenderer.invoke('kb:moveDocument', docId, targetFolderPath),
+    moveDocumentTo: (docId, targetCollectionId, targetFolderPath) =>
+      ipcRenderer.invoke('kb:moveDocumentTo', docId, targetCollectionId, targetFolderPath),
+    renameDocument: (docId, newTitle, newFileName) =>
+      ipcRenderer.invoke('kb:renameDocument', docId, newTitle, newFileName),
+    saveAsset: (fileName, dataBase64OrDataUrl, mimeTypeHint) =>
+      ipcRenderer.invoke('kb:saveAsset', fileName, dataBase64OrDataUrl, mimeTypeHint),
+    readAsset: (relativePath) => ipcRenderer.invoke('kb:readAsset', relativePath),
     toggleCollectionMcp: (collectionId, exposed) =>
       ipcRenderer.invoke('kb:toggleCollectionMcp', collectionId, exposed),
     upsertDocument: (input) => ipcRenderer.invoke('kb:upsertDocument', input),

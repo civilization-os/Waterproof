@@ -392,6 +392,43 @@ export interface ProjectMember {
   lastSeenAt: string
 }
 
+export type DocumentVersionSource =
+  | 'initial'
+  | 'direct_edit'
+  | 'pr_merge'
+  | 'import'
+  | 'rollback'
+  | 'rename'
+
+export interface DocumentVersionRecord {
+  id: string
+  docId: string
+  versionNumber: number
+  title: string
+  path: string
+  collectionId: string
+  content: string
+  contentHash: string
+  sizeBytes: number
+  createdAt: string
+  authorId: string
+  authorName: string
+  source: DocumentVersionSource
+  summary?: string
+  tag?: string
+  addedLines: number
+  removedLines: number
+  restoredFromVersion?: number
+}
+
+export interface SavedAssetInfo {
+  assetId: string
+  fileName: string
+  relativePath: string
+  mimeType: string
+  sizeBytes: number
+}
+
 export type OpLogAction =
   | 'workspace.create'
   | 'workspace.update'
@@ -399,9 +436,12 @@ export type OpLogAction =
   | 'collection.delete'
   | 'collection.update'
   | 'folder.create'
+  | 'folder.rename'
   | 'folder.delete'
   | 'document.upsert'
+  | 'document.rename'
   | 'document.move'
+  | 'document.restore_version'
   | 'document.delete'
   | 'trash.restore'
   | 'rag.profile_update'
@@ -802,11 +842,30 @@ export interface WaterproofApi {
   kb: {
     getSnapshot: () => Promise<KnowledgeSnapshot>
     getDocChunks: (docId: string) => Promise<ChunkRecord[]>
+    getDocVersions: (docId: string) => Promise<DocumentVersionRecord[]>
+    tagDocVersion: (
+      docId: string,
+      versionId: string,
+      tag: string
+    ) => Promise<DocumentVersionRecord | null>
+    restoreDocVersion: (
+      docId: string,
+      versionId: string
+    ) => Promise<{
+      document: DocumentRecord
+      chunks: ChunkRecord[]
+      version: DocumentVersionRecord
+    } | null>
     createCollection: (name: string, description?: string, mcpExposed?: boolean) => Promise<Collection>
     deleteCollection: (
       collectionId: string
     ) => Promise<{ deleted: boolean; deletedDocs: number; deletedChunks: number }>
     createFolder: (collectionId: string, folderPath: string) => Promise<Collection[]>
+    renameFolder: (
+      collectionId: string,
+      oldFolderPath: string,
+      newFolderPath: string
+    ) => Promise<{ movedDocs: number; collections: Collection[] }>
     deleteFolder: (
       collectionId: string,
       folderPath: string
@@ -815,6 +874,24 @@ export interface WaterproofApi {
       docId: string,
       targetFolderPath: string
     ) => Promise<{ document: DocumentRecord; chunks: ChunkRecord[] } | null>
+    moveDocumentTo: (
+      docId: string,
+      targetCollectionId: string,
+      targetFolderPath: string
+    ) => Promise<{ document: DocumentRecord; chunks: ChunkRecord[] } | null>
+    renameDocument: (
+      docId: string,
+      newTitle: string,
+      newFileName?: string
+    ) => Promise<{ document: DocumentRecord; chunks: ChunkRecord[] } | null>
+    saveAsset: (
+      fileName: string,
+      dataBase64OrDataUrl: string,
+      mimeTypeHint?: string
+    ) => Promise<SavedAssetInfo>
+    readAsset: (
+      relativePath: string
+    ) => Promise<{ dataUrl: string; mimeType: string; sizeBytes: number } | null>
     toggleCollectionMcp: (collectionId: string, exposed: boolean) => Promise<Collection[]>
     upsertDocument: (input: {
       id?: string
@@ -822,6 +899,7 @@ export interface WaterproofApi {
       title: string
       path: string
       content: string
+      versionSummary?: string
     }) => Promise<{ document: DocumentRecord; chunks: ChunkRecord[] }>
     deleteDocument: (docId: string) => Promise<boolean>
     importFilesDialog: (

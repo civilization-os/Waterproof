@@ -1,3 +1,4 @@
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import {
@@ -6,22 +7,28 @@ import {
   ConstellationGraph,
   DocumentFormat,
   DocumentRecord,
+  DocumentVersionRecord,
+  DocumentVersionSource,
   McpCallLog,
   McpServerConfig,
   McpToolName,
   OpLogAction,
   OpLogEntry,
   RagProfile,
+  SavedAssetInfo,
   TrashItem
 } from './types'
 import { chunkDocument, extractEntitiesAndTags } from './chunker'
 import { buildConstellationGraph } from './constellation'
+import { computeLineDiff, summarizeDiffStats } from './diff'
 import {
   DEFAULT_COLLECTIONS,
   DEFAULT_MCP_CONFIG,
   DEFAULT_RAG_PROFILE,
   SEED_DOCUMENTS
 } from './seed'
+
+const MAX_DOC_VERSIONS = 50
 
 export interface PersistedState {
   version: number
@@ -68,6 +75,10 @@ export interface UpsertDocumentInput {
   path: string
   format?: DocumentFormat
   content: string
+  versionSummary?: string
+  versionSource?: DocumentVersionSource
+  versionTag?: string
+  authorOverride?: { id: string; name: string }
 }
 
 export function detectFormatFromPath(filePath: string): DocumentFormat {
@@ -92,6 +103,27 @@ function writeJsonAtomic(filePath: string, data: unknown): void {
   fs.renameSync(tmpPath, filePath)
 }
 
+function sha256Text(content: string): string {
+  return crypto.createHash('sha256').update(content, 'utf-8').digest('hex').slice(0, 16)
+}
+
+const MIME_BY_EXT: Record<string, string> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.svg': 'image/svg+xml'
+}
+
+const EXT_BY_MIME: Record<string, string> = {
+  'image/png': '.png',
+  'image/jpeg': '.jpg',
+  'image/webp': '.webp',
+  'image/gif': '.gif',
+  'image/svg+xml': '.svg'
+}
+
 export function mergeMcpConfigWithDefaults(loaded?: McpServerConfig): McpServerConfig {
   if (!loaded) return structuredClone(DEFAULT_MCP_CONFIG)
   const existingTools = new Map((loaded.tools ?? []).map((t) => [t.name, t]))
@@ -111,6 +143,8 @@ export function mergeMcpConfigWithDefaults(loaded?: McpServerConfig): McpServerC
  * - `manifest.json`: 知识集、RAG 档案、废纸篓、当前 revision
  * - `docs/<docId>.json`: 单篇文档独立分片
  * - `chunks/<docId>.json`: 单篇文档的切片与向量分片
+ * - `versions/<docId>.json`: 单篇文档的历史版本快照（按哈希去重、支持标签与一键回滚）
+ * - `assets/<file>`: 工作区本地图片/媒体资源
  * - `oplog.jsonl`: 追加写入的结构化操作日志，支撑后续局域网增量同步与审计
  *
  * 自动兼容并无损迁移旧版单文件 `waterproof-index.json`。
@@ -120,6 +154,8 @@ export class KnowledgeStore {
   private readonly manifestPath: string
   private readonly docsDir: string
   private readonly chunksDir: string
+  private readonly versionsDir: string
+  private readonly assetsDir: string
   private readonly opLogPath: string
   private readonly legacyStoreFilePath: string
   private readonly defaultCollections: Collection[]
@@ -136,6 +172,8 @@ export class KnowledgeStore {
     this.manifestPath = path.join(dataDir, 'manifest.json')
     this.docsDir = path.join(dataDir, 'docs')
     this.chunksDir = path.join(dataDir, 'chunks')
+    this.versionsDir = path.join(dataDir, 'versions')
+    this.assetsDir = path.join(dataDir, 'assets')
     this.opLogPath = path.join(dataDir, 'oplog.jsonl')
     this.legacyStoreFilePath =
       options.migrateFromLegacyFile ?? path.join(dataDir, 'waterproof-index.json')
@@ -149,6 +187,8 @@ export class KnowledgeStore {
     fs.mkdirSync(this.storageDir, { recursive: true })
     fs.mkdirSync(this.docsDir, { recursive: true })
     fs.mkdirSync(this.chunksDir, { recursive: true })
+    fs.mkdirSync(this.versionsDir, { recursive: true })
+    fs.mkdirSync(this.assetsDir, { recursive: true })
 
     const seedIfEmpty = options.seedIfEmpty ?? true
 
@@ -699,27 +739,45 @@ export class KnowledgeStore {
   ): { document: DocumentRecord; chunks: ChunkRecord[] } | null {
     const doc = this.state.documents.find((d) => d.id === docId)
     if (!doc) return null
+    return this.moveDocumentTo(docId, doc.collectionId, targetFolderPath)
+  }
+
+  public moveDocumentTo(
+    docId: string,
+    targetCollectionId: string,
+    targetFolderPath: string
+  ): { document: DocumentRecord; chunks: ChunkRecord[] } | null {
+    const doc = this.state.documents.find((d) => d.id === docId)
+    if (!doc) return null
+    const targetCol = this.state.collections.find((c) => c.id === targetCollectionId)
+    if (!targetCol) return null
 
     const cleanFolder = this.normalizeFolderPath(targetFolderPath)
     const fileName = path.posix.basename(doc.path.replace(/\\/g, '/'))
     const nextPath = cleanFolder ? `${cleanFolder}/${fileName}` : fileName
-    const now = new Date().toISOString()
+    if (doc.collectionId === targetCollectionId && doc.path === nextPath) {
+      return { document: doc, chunks: this.getChunks(docId) }
+    }
 
+    const now = new Date().toISOString()
     const updatedDoc: DocumentRecord = {
       ...doc,
+      collectionId: targetCollectionId,
       path: nextPath,
       updatedAt: now
     }
 
     this.state.documents = this.state.documents.map((d) => (d.id === docId ? updatedDoc : d))
     this.state.chunks = this.state.chunks.map((c) =>
-      c.docId === docId ? { ...c, docPath: nextPath } : c
+      c.docId === docId
+        ? { ...c, collectionId: targetCollectionId, docPath: nextPath }
+        : c
     )
 
     if (cleanFolder) {
       const ancestors = this.collectFolderAncestors(cleanFolder)
       this.state.collections = this.state.collections.map((c) =>
-        c.id === doc.collectionId
+        c.id === targetCollectionId
           ? {
               ...c,
               folders: Array.from(new Set([...(c.folders ?? []), ...ancestors])).sort()
@@ -729,12 +787,156 @@ export class KnowledgeStore {
     }
 
     this.rebuildGraph()
-    this.appendOpLogEntry('document.move', `移动文档 ${doc.title} → ${nextPath}`, docId)
+    const colLabel =
+      doc.collectionId !== targetCollectionId ? `[${targetCol.name}] ` : ''
+    this.appendOpLogEntry(
+      'document.move',
+      `移动文档 ${doc.title} → ${colLabel}${nextPath}`,
+      docId
+    )
     this.saveDocumentShard(docId)
     this.saveManifest()
     return {
       document: updatedDoc,
       chunks: this.getChunks(docId)
+    }
+  }
+
+  public renameDocument(
+    docId: string,
+    newTitle: string,
+    newFileName?: string
+  ): { document: DocumentRecord; chunks: ChunkRecord[] } | null {
+    const doc = this.state.documents.find((d) => d.id === docId)
+    if (!doc) return null
+
+    const cleanTitle = newTitle.trim()
+    if (!cleanTitle) return null
+
+    const normPath = doc.path.replace(/\\/g, '/')
+    const dir = path.posix.dirname(normPath)
+    const oldBase = path.posix.basename(normPath)
+    const oldExt = path.posix.extname(oldBase) || '.md'
+
+    let nextBase = oldBase
+    if (newFileName !== undefined && newFileName.trim()) {
+      const rawBase = path.posix.basename(newFileName.trim().replace(/\\/g, '/'))
+      if (rawBase && rawBase !== '.' && rawBase !== '..') {
+        nextBase = path.posix.extname(rawBase) ? rawBase : `${rawBase}${oldExt}`
+      }
+    }
+    const nextPath = dir && dir !== '.' ? `${dir}/${nextBase}` : nextBase
+
+    if (doc.title === cleanTitle && doc.path === nextPath) {
+      return { document: doc, chunks: this.getChunks(docId) }
+    }
+
+    const now = new Date().toISOString()
+    const updatedDoc: DocumentRecord = {
+      ...doc,
+      title: cleanTitle,
+      path: nextPath,
+      format: detectFormatFromPath(nextPath),
+      updatedAt: now
+    }
+
+    this.state.documents = this.state.documents.map((d) => (d.id === docId ? updatedDoc : d))
+    this.state.chunks = this.state.chunks.map((c) =>
+      c.docId === docId ? { ...c, docTitle: cleanTitle, docPath: nextPath } : c
+    )
+
+    this.recordDocumentVersion(updatedDoc, doc, {
+      source: 'rename',
+      summary: `重命名：${doc.title} → ${cleanTitle}`
+    })
+    this.rebuildGraph()
+    this.appendOpLogEntry(
+      'document.rename',
+      `重命名文档 ${doc.title} → ${cleanTitle} (${nextPath})`,
+      docId
+    )
+    this.saveDocumentShard(docId)
+    this.saveManifest()
+    return {
+      document: updatedDoc,
+      chunks: this.getChunks(docId)
+    }
+  }
+
+  public renameFolder(
+    collectionId: string,
+    oldFolderPath: string,
+    newFolderPath: string
+  ): { movedDocs: number; collections: Collection[] } {
+    const oldClean = this.normalizeFolderPath(oldFolderPath)
+    const newClean = this.normalizeFolderPath(newFolderPath)
+    if (!oldClean || !newClean || oldClean === newClean) {
+      return { movedDocs: 0, collections: this.state.collections }
+    }
+    if (newClean.startsWith(`${oldClean}/`)) {
+      throw new Error('不能将文件夹移动到自身的子目录下')
+    }
+
+    const prefix = `${oldClean}/`
+    const now = new Date().toISOString()
+    const changedDocIds: string[] = []
+
+    this.state.documents = this.state.documents.map((d) => {
+      if (d.collectionId !== collectionId) return d
+      const norm = d.path.replace(/\\/g, '/')
+      if (!norm.startsWith(prefix)) return d
+      const suffix = norm.slice(prefix.length)
+      const nextPath = `${newClean}/${suffix}`
+      changedDocIds.push(d.id)
+      return { ...d, path: nextPath, updatedAt: now }
+    })
+
+    if (changedDocIds.length > 0) {
+      const changedSet = new Set(changedDocIds)
+      const nextPathMap = new Map(
+        this.state.documents.filter((d) => changedSet.has(d.id)).map((d) => [d.id, d.path])
+      )
+      this.state.chunks = this.state.chunks.map((c) =>
+        changedSet.has(c.docId)
+          ? { ...c, docPath: nextPathMap.get(c.docId) ?? c.docPath }
+          : c
+      )
+    }
+
+    const newAncestors = this.collectFolderAncestors(newClean)
+    this.state.collections = this.state.collections.map((c) => {
+      if (c.id !== collectionId) return c
+      const nextFolders = new Set<string>(newAncestors)
+      for (const f of c.folders ?? []) {
+        const nf = this.normalizeFolderPath(f)
+        if (!nf) continue
+        if (nf === oldClean) {
+          nextFolders.add(newClean)
+        } else if (nf.startsWith(prefix)) {
+          const remapped = `${newClean}/${nf.slice(prefix.length)}`
+          for (const anc of this.collectFolderAncestors(remapped)) {
+            nextFolders.add(anc)
+          }
+        } else {
+          nextFolders.add(nf)
+        }
+      }
+      return { ...c, folders: Array.from(nextFolders).sort() }
+    })
+
+    for (const id of changedDocIds) {
+      this.saveDocumentShard(id)
+    }
+    this.rebuildGraph()
+    this.appendOpLogEntry(
+      'folder.rename',
+      `重命名/移动目录 ${oldClean} → ${newClean} (含 ${changedDocIds.length} 篇文档)`,
+      collectionId
+    )
+    this.saveManifest()
+    return {
+      movedDocs: changedDocIds.length,
+      collections: this.state.collections
     }
   }
 
@@ -895,6 +1097,316 @@ export class KnowledgeStore {
     return this.graph
   }
 
+  // ---------------------------------------------------------------------------
+  // 单文档版本管理（分片 versions/<docId>.json，零依赖、按哈希去重、保留标签）
+  // ---------------------------------------------------------------------------
+
+  private versionShardPath(docId: string): string {
+    return path.join(this.versionsDir, safeShardFilename(docId))
+  }
+
+  private loadVersionsChronological(docId: string): DocumentVersionRecord[] {
+    const filePath = this.versionShardPath(docId)
+    if (!fs.existsSync(filePath)) return []
+    try {
+      const raw = fs.readFileSync(filePath, 'utf-8')
+      const parsed = JSON.parse(raw) as DocumentVersionRecord[]
+      if (!Array.isArray(parsed)) return []
+      return parsed.sort((a, b) => a.versionNumber - b.versionNumber)
+    } catch {
+      return []
+    }
+  }
+
+  private saveVersionsChronological(docId: string, list: DocumentVersionRecord[]): void {
+    fs.mkdirSync(this.versionsDir, { recursive: true })
+    let next = [...list].sort((a, b) => a.versionNumber - b.versionNumber)
+    if (next.length > MAX_DOC_VERSIONS) {
+      // 超出上限时优先保留带标签的里程碑版本与最新记录
+      while (next.length > MAX_DOC_VERSIONS) {
+        const dropIdx = next.findIndex((v, i) => i < next.length - 1 && !v.tag)
+        if (dropIdx >= 0) {
+          next.splice(dropIdx, 1)
+        } else {
+          next.shift()
+        }
+      }
+    }
+    writeJsonAtomic(this.versionShardPath(docId), next)
+  }
+
+  private recordDocumentVersion(
+    doc: DocumentRecord,
+    previousDoc: DocumentRecord | undefined,
+    opts?: {
+      source?: DocumentVersionSource
+      summary?: string
+      tag?: string
+      authorOverride?: { id: string; name: string }
+      restoredFromVersion?: number
+    }
+  ): DocumentVersionRecord {
+    const history = this.loadVersionsChronological(doc.id)
+    const actor = opts?.authorOverride ?? this.actorProvider?.() ?? { id: 'local', name: '本地用户' }
+
+    // 若旧文档此前尚未生成版本分片，先把变更前原文补记为 v1，避免首次编辑丢失基线
+    if (history.length === 0 && previousDoc) {
+      const prevLines = previousDoc.content ? previousDoc.content.split(/\r?\n/).length : 0
+      history.push({
+        id: `ver-${previousDoc.id}-1`,
+        docId: previousDoc.id,
+        versionNumber: 1,
+        title: previousDoc.title,
+        path: previousDoc.path,
+        collectionId: previousDoc.collectionId,
+        content: previousDoc.content,
+        contentHash: sha256Text(previousDoc.content),
+        sizeBytes: previousDoc.sizeBytes,
+        createdAt: previousDoc.updatedAt,
+        authorId: 'local',
+        authorName: '历史基线',
+        source: 'initial',
+        summary: '初始基线版本',
+        addedLines: prevLines,
+        removedLines: 0
+      })
+    }
+
+    const nextHash = sha256Text(doc.content)
+    const latest = history[history.length - 1]
+    const sameMetaAndContent =
+      latest &&
+      latest.contentHash === nextHash &&
+      latest.title === doc.title &&
+      latest.path === doc.path &&
+      latest.collectionId === doc.collectionId
+
+    if (sameMetaAndContent) {
+      if (opts?.tag !== undefined || opts?.summary) {
+        if (opts.tag !== undefined) latest.tag = opts.tag.trim() || undefined
+        if (opts.summary) latest.summary = opts.summary
+        this.saveVersionsChronological(doc.id, history)
+      }
+      return latest
+    }
+
+    const prevContent = latest?.content ?? ''
+    const diffStats = latest
+      ? summarizeDiffStats(computeLineDiff(prevContent, doc.content))
+      : { added: doc.content ? doc.content.split(/\r?\n/).length : 0, removed: 0 }
+
+    const nextNumber = latest ? latest.versionNumber + 1 : 1
+    const record: DocumentVersionRecord = {
+      id: `ver-${Date.now().toString(36)}-${nextNumber}-${Math.random().toString(36).slice(2, 5)}`,
+      docId: doc.id,
+      versionNumber: nextNumber,
+      title: doc.title,
+      path: doc.path,
+      collectionId: doc.collectionId,
+      content: doc.content,
+      contentHash: nextHash,
+      sizeBytes: doc.sizeBytes,
+      createdAt: doc.updatedAt,
+      authorId: actor.id,
+      authorName: actor.name,
+      source: opts?.source ?? (latest ? 'direct_edit' : 'initial'),
+      summary: opts?.summary?.trim() || (latest ? '内容更新' : '初始创建'),
+      tag: opts?.tag?.trim() || undefined,
+      addedLines: diffStats.added,
+      removedLines: diffStats.removed,
+      restoredFromVersion: opts?.restoredFromVersion
+    }
+
+    history.push(record)
+    this.saveVersionsChronological(doc.id, history)
+    return record
+  }
+
+  public getDocumentVersions(docId: string): DocumentVersionRecord[] {
+    const history = this.loadVersionsChronological(docId)
+    if (history.length > 0) {
+      return [...history].reverse()
+    }
+    const doc = this.state.documents.find((d) => d.id === docId)
+    if (!doc) return []
+    const lineCount = doc.content ? doc.content.split(/\r?\n/).length : 0
+    return [
+      {
+        id: `ver-${doc.id}-1`,
+        docId: doc.id,
+        versionNumber: 1,
+        title: doc.title,
+        path: doc.path,
+        collectionId: doc.collectionId,
+        content: doc.content,
+        contentHash: sha256Text(doc.content),
+        sizeBytes: doc.sizeBytes,
+        createdAt: doc.updatedAt,
+        authorId: 'local',
+        authorName: '初始基线',
+        source: 'initial',
+        summary: '初始版本',
+        addedLines: lineCount,
+        removedLines: 0
+      }
+    ]
+  }
+
+  public getDocumentVersion(docId: string, versionId: string): DocumentVersionRecord | undefined {
+    return this.getDocumentVersions(docId).find((v) => v.id === versionId)
+  }
+
+  public tagDocumentVersion(
+    docId: string,
+    versionId: string,
+    tag: string
+  ): DocumentVersionRecord | null {
+    const history = this.loadVersionsChronological(docId)
+    if (history.length === 0) {
+      const doc = this.state.documents.find((d) => d.id === docId)
+      if (!doc) return null
+      const seeded = this.recordDocumentVersion(doc, undefined, { source: 'initial', summary: '初始版本' })
+      if (seeded.id === versionId || versionId === `ver-${doc.id}-1`) {
+        seeded.tag = tag.trim() || undefined
+        this.saveVersionsChronological(docId, [seeded])
+        return seeded
+      }
+      return null
+    }
+    const target = history.find((v) => v.id === versionId)
+    if (!target) return null
+    target.tag = tag.trim() || undefined
+    this.saveVersionsChronological(docId, history)
+    return structuredClone(target)
+  }
+
+  public async restoreDocumentVersion(
+    docId: string,
+    versionId: string,
+    embedBatch?: (texts: string[]) => Promise<{ vectors: number[][]; modelId: string } | null>
+  ): Promise<{
+    document: DocumentRecord
+    chunks: ChunkRecord[]
+    version: DocumentVersionRecord
+  } | null> {
+    const target = this.getDocumentVersion(docId, versionId)
+    const current = this.state.documents.find((d) => d.id === docId)
+    if (!target || !current) return null
+
+    const now = new Date().toISOString()
+    const { entities, tags } = extractEntitiesAndTags(target.content)
+    const profile = this.getRagProfile()
+    const restoredDoc: DocumentRecord = {
+      ...current,
+      title: target.title,
+      content: target.content,
+      sizeBytes: Buffer.byteLength(target.content, 'utf-8'),
+      tags,
+      entities,
+      updatedAt: now,
+      indexedAt: now
+    }
+    const chunks = chunkDocument(restoredDoc, {
+      targetTokens: profile.targetTokens,
+      overlapLines: profile.overlapLines
+    })
+    if (embedBatch && chunks.length > 0) {
+      const texts = chunks.map((c) => `${c.docTitle} ${c.headingPath.join(' ')}\n${c.content}`)
+      const embRes = await embedBatch(texts).catch(() => null)
+      if (embRes && embRes.vectors.length === chunks.length) {
+        chunks.forEach((c, idx) => {
+          c.vector = embRes.vectors[idx]
+        })
+      }
+    }
+
+    this.state.documents = this.state.documents.map((d) => (d.id === docId ? restoredDoc : d))
+    this.state.chunks = [...this.state.chunks.filter((c) => c.docId !== docId), ...chunks]
+    const newVersion = this.recordDocumentVersion(restoredDoc, current, {
+      source: 'rollback',
+      summary: `回滚至 v${target.versionNumber}${target.tag ? ` (${target.tag})` : ''}`,
+      restoredFromVersion: target.versionNumber
+    })
+
+    this.rebuildGraph()
+    this.appendOpLogEntry(
+      'document.restore_version',
+      `回滚文档 ${restoredDoc.title} 至 v${target.versionNumber} (生成 v${newVersion.versionNumber})`,
+      docId
+    )
+    this.saveDocumentShard(docId)
+    this.saveManifest()
+    return { document: restoredDoc, chunks, version: newVersion }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 工作区本地资源（粘贴/上传图片保存在 <workspaceDir>/assets/）
+  // ---------------------------------------------------------------------------
+
+  public saveAsset(
+    fileName: string,
+    dataBase64OrDataUrl: string,
+    mimeTypeHint?: string
+  ): SavedAssetInfo {
+    let mimeType = mimeTypeHint || ''
+    let rawBase64 = dataBase64OrDataUrl.trim()
+    const dataUrlMatch = rawBase64.match(/^data:([^;]+);base64,(.+)$/s)
+    if (dataUrlMatch) {
+      mimeType = dataUrlMatch[1].toLowerCase()
+      rawBase64 = dataUrlMatch[2]
+    }
+    const buf = Buffer.from(rawBase64, 'base64')
+    if (buf.length === 0) {
+      throw new Error('图片内容为空')
+    }
+    if (buf.length > 10 * 1024 * 1024) {
+      throw new Error('单张图片不能超过 10 MB')
+    }
+
+    const inputExt = path.extname(fileName).toLowerCase()
+    const ext =
+      (inputExt && MIME_BY_EXT[inputExt] ? inputExt : undefined) ||
+      EXT_BY_MIME[mimeType] ||
+      '.png'
+    const resolvedMime = MIME_BY_EXT[ext] || mimeType || 'image/png'
+    const assetId = `img_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`
+    const finalName = `${assetId}${ext}`
+
+    fs.mkdirSync(this.assetsDir, { recursive: true })
+    fs.writeFileSync(path.join(this.assetsDir, finalName), buf)
+
+    return {
+      assetId,
+      fileName: finalName,
+      relativePath: `assets/${finalName}`,
+      mimeType: resolvedMime,
+      sizeBytes: buf.length
+    }
+  }
+
+  public readAsset(
+    relativePath: string
+  ): { dataUrl: string; mimeType: string; sizeBytes: number } | null {
+    const clean = relativePath.replace(/\\/g, '/').replace(/^\/+/, '').replace(/^assets\//, '')
+    if (!clean || clean.includes('/') || clean.includes('..')) {
+      return null
+    }
+    const resolvedRoot = path.resolve(this.assetsDir)
+    const targetPath = path.resolve(this.assetsDir, clean)
+    if (!targetPath.startsWith(resolvedRoot + path.sep)) {
+      return null
+    }
+    if (!fs.existsSync(targetPath)) return null
+    const buf = fs.readFileSync(targetPath)
+    const ext = path.extname(targetPath).toLowerCase()
+    const mimeType = MIME_BY_EXT[ext] || 'application/octet-stream'
+    return {
+      dataUrl: `data:${mimeType};base64,${buf.toString('base64')}`,
+      mimeType,
+      sizeBytes: buf.length
+    }
+  }
+
   public upsertDocument(input: UpsertDocumentInput): {
     document: DocumentRecord
     chunks: ChunkRecord[]
@@ -935,6 +1447,12 @@ export class KnowledgeStore {
     this.state.documents = [...this.state.documents.filter((d) => d.id !== id), doc]
     this.state.chunks = [...this.state.chunks.filter((c) => c.docId !== id), ...newChunks]
 
+    this.recordDocumentVersion(doc, existing, {
+      source: input.versionSource ?? (existing ? 'direct_edit' : 'initial'),
+      summary: input.versionSummary,
+      tag: input.versionTag,
+      authorOverride: input.authorOverride
+    })
     this.rebuildGraph()
     this.appendOpLogEntry(
       'document.upsert',
@@ -962,6 +1480,11 @@ export class KnowledgeStore {
     const now = new Date().toISOString()
     const warnings: string[] = []
     const stagedDocs: DocumentRecord[] = []
+    const stagedInputs: Array<{
+      doc: DocumentRecord
+      previous?: DocumentRecord
+      input: UpsertDocumentInput
+    }> = []
     const stagedChunks: ChunkRecord[] = []
     const replaceDocIds = new Set<string>()
 
@@ -1003,6 +1526,7 @@ export class KnowledgeStore {
         warnings.push(`${doc.path}: 存在超长切片 (>${Math.round(profile.targetTokens * 1.8)}t)`)
       }
       stagedDocs.push(doc)
+      stagedInputs.push({ doc, previous: existing, input })
       stagedChunks.push(...chunks)
     }
 
@@ -1028,6 +1552,17 @@ export class KnowledgeStore {
       ...this.state.chunks.filter((c) => !replaceDocIds.has(c.docId)),
       ...stagedChunks
     ]
+
+    for (const item of stagedInputs) {
+      this.recordDocumentVersion(item.doc, item.previous, {
+        source:
+          item.input.versionSource ??
+          (stagedInputs.length > 1 ? 'import' : item.previous ? 'direct_edit' : 'initial'),
+        summary: item.input.versionSummary,
+        tag: item.input.versionTag,
+        authorOverride: item.input.authorOverride
+      })
+    }
 
     this.rebuildGraph()
     const summary =

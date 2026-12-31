@@ -1071,7 +1071,10 @@ export class WorkspaceManager {
               collectionId: op.collectionId,
               title: op.title,
               path: op.path,
-              content: op.afterContent
+              content: op.afterContent,
+              versionSource: 'pr_merge',
+              versionSummary: `合并 PR：${cr.title}`,
+              authorOverride: { id: cr.authorId, name: cr.authorName }
             })),
             embedBatch
           )

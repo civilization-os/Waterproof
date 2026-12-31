@@ -668,6 +668,75 @@ export class CollabHostServer {
       }
     }
 
+    // 6a. 文档版本历史读取（所有 active 成员可读）
+    const docVersionsMatch = subPath.match(/^documents\/([^/]+)\/versions$/)
+    if (method === 'GET' && docVersionsMatch) {
+      const docId = decodeURIComponent(docVersionsMatch[1])
+      const store = this.workspaceManager.getStore(workspaceId)
+      sendJson(res, 200, { ok: true, versions: store.getDocumentVersions(docId) })
+      return
+    }
+
+    // 6b. 文档版本打标签 / 回滚（Owner / Admin）
+    const docVersionActionMatch = subPath.match(/^documents\/([^/]+)\/versions\/([^/]+)\/(tag|restore)$/)
+    if (method === 'POST' && docVersionActionMatch) {
+      if (!canDirectWrite(member.role)) {
+        sendJson(res, 403, { ok: false, error: '仅 Owner 或 Admin 可操作历史版本标签或直接回滚' })
+        return
+      }
+      const docId = decodeURIComponent(docVersionActionMatch[1])
+      const versionId = decodeURIComponent(docVersionActionMatch[2])
+      const action = docVersionActionMatch[3]
+      const store = this.workspaceManager.getStore(workspaceId)
+      const body = bodyText ? JSON.parse(bodyText) : {}
+
+      if (action === 'tag') {
+        const version = store.tagDocumentVersion(docId, versionId, String(body.tag ?? ''))
+        sendJson(res, 200, { ok: Boolean(version), version })
+        return
+      }
+      if (action === 'restore') {
+        const restored = await store.restoreDocumentVersion(docId, versionId, this.options.embedBatch)
+        if (!restored) {
+          sendJson(res, 404, { ok: false, error: '目标历史版本不存在' })
+          return
+        }
+        this.options.onWorkspaceMutated?.(workspaceId)
+        sendJson(res, 200, { ok: true, ...restored, revision: store.getRevision() })
+        return
+      }
+    }
+
+    // 6c. 工作区图片资源读取与上传（任意成员可读，非 Viewer 可上传用于编辑或 PR 附图）
+    const assetGetMatch = subPath.match(/^assets\/([^/]+)$/)
+    if (method === 'GET' && assetGetMatch) {
+      const fileName = decodeURIComponent(assetGetMatch[1])
+      const store = this.workspaceManager.getStore(workspaceId)
+      const asset = store.readAsset(fileName)
+      if (!asset) {
+        sendJson(res, 404, { ok: false, error: 'Asset not found' })
+        return
+      }
+      sendJson(res, 200, { ok: true, asset })
+      return
+    }
+
+    if (method === 'POST' && subPath === 'assets/upload') {
+      if (!canSubmitContentCr(member.role)) {
+        sendJson(res, 403, { ok: false, error: '只读成员不可上传工作区图片资源' })
+        return
+      }
+      const store = this.workspaceManager.getStore(workspaceId)
+      const body = bodyText ? JSON.parse(bodyText) : {}
+      const saved = store.saveAsset(
+        String(body.fileName ?? 'image.png'),
+        String(body.data ?? ''),
+        body.mimeType ? String(body.mimeType) : undefined
+      )
+      sendJson(res, 200, { ok: true, asset: saved })
+      return
+    }
+
     // 6. 管理员直写接口（Owner / Admin 可远端直接写入 Host 主库，自动同步全员）
     if (method === 'POST' && subPath.startsWith('documents/')) {
       if (!canDirectWrite(member.role)) {
@@ -681,7 +750,10 @@ export class CollabHostServer {
       const body = bodyText ? JSON.parse(bodyText) : {}
 
       if (subPath === 'documents/upsert') {
-        const resDoc = store.upsertDocument(body)
+        const resDoc = store.upsertDocument({
+          ...body,
+          authorOverride: { id: member.memberId, name: member.displayName }
+        })
         this.options.onWorkspaceMutated?.(workspaceId)
         sendJson(res, 200, { ok: true, ...resDoc, revision: store.getRevision() })
         return
@@ -693,9 +765,25 @@ export class CollabHostServer {
         return
       }
       if (subPath === 'documents/move') {
-        const moved = store.moveDocument(String(body.docId ?? ''), String(body.targetFolderPath ?? ''))
+        const moved = body.targetCollectionId
+          ? store.moveDocumentTo(
+              String(body.docId ?? ''),
+              String(body.targetCollectionId),
+              String(body.targetFolderPath ?? '')
+            )
+          : store.moveDocument(String(body.docId ?? ''), String(body.targetFolderPath ?? ''))
         this.options.onWorkspaceMutated?.(workspaceId)
         sendJson(res, 200, { ok: Boolean(moved), result: moved, revision: store.getRevision() })
+        return
+      }
+      if (subPath === 'documents/rename') {
+        const renamed = store.renameDocument(
+          String(body.docId ?? ''),
+          String(body.newTitle ?? ''),
+          body.newFileName ? String(body.newFileName) : undefined
+        )
+        this.options.onWorkspaceMutated?.(workspaceId)
+        sendJson(res, 200, { ok: Boolean(renamed), result: renamed, revision: store.getRevision() })
         return
       }
     }
@@ -734,6 +822,16 @@ export class CollabHostServer {
         const collections = store.createFolder(String(body.collectionId ?? ''), String(body.folderPath ?? ''))
         this.options.onWorkspaceMutated?.(workspaceId)
         sendJson(res, 200, { ok: true, collections, revision: store.getRevision() })
+        return
+      }
+      if (subPath === 'folders/rename') {
+        const renamed = store.renameFolder(
+          String(body.collectionId ?? ''),
+          String(body.oldFolderPath ?? ''),
+          String(body.newFolderPath ?? '')
+        )
+        this.options.onWorkspaceMutated?.(workspaceId)
+        sendJson(res, 200, { ok: true, ...renamed, revision: store.getRevision() })
         return
       }
       if (subPath === 'folders/delete') {

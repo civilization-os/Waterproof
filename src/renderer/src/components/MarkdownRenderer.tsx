@@ -331,6 +331,102 @@ const CALLOUT_STYLES: Record<
   }
 }
 
+const assetDataUrlCache = new Map<string, string>()
+
+const WorkspaceAssetImage: React.FC<{ src?: string; alt?: string }> = ({ src, alt }) => {
+  const isWorkspaceAsset = Boolean(src && /^(?:\.\/)?assets\/[^/]+$/.test(src.trim()))
+  const cleanKey = src?.trim().replace(/^\.\//, '') ?? ''
+  const [resolvedSrc, setResolvedSrc] = useState<string | null>(() => {
+    if (!isWorkspaceAsset) return src ?? null
+    return assetDataUrlCache.get(cleanKey) ?? null
+  })
+  const [failed, setFailed] = useState(false)
+  const [zoomed, setZoomed] = useState(false)
+
+  useEffect(() => {
+    if (!isWorkspaceAsset) {
+      setResolvedSrc(src ?? null)
+      setFailed(false)
+      return
+    }
+    const cached = assetDataUrlCache.get(cleanKey)
+    if (cached) {
+      setResolvedSrc(cached)
+      setFailed(false)
+      return
+    }
+    let cancelled = false
+    window.waterproof?.kb
+      ?.readAsset?.(cleanKey)
+      .then((res) => {
+        if (cancelled) return
+        if (res?.dataUrl) {
+          assetDataUrlCache.set(cleanKey, res.dataUrl)
+          setResolvedSrc(res.dataUrl)
+          setFailed(false)
+        } else {
+          setFailed(true)
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setFailed(true)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [src, isWorkspaceAsset, cleanKey])
+
+  if (failed || !resolvedSrc) {
+    return (
+      <span className="my-2 inline-flex items-center gap-1.5 rounded-md border border-dashed border-[var(--wp-border-strong)] bg-[var(--wp-sub)] px-3 py-1.5 font-mono text-[11.5px] text-[var(--wp-text-muted)]">
+        {failed ? `图片加载失败：${alt || src}` : `加载工作区图片 ${alt || cleanKey}...`}
+      </span>
+    )
+  }
+
+  return (
+    <>
+      <span className="my-3 block">
+        <img
+          src={resolvedSrc}
+          alt={alt || ''}
+          onClick={() => setZoomed(true)}
+          title="点击放大查看图片"
+          className="max-h-[480px] max-w-full cursor-zoom-in rounded-lg border border-[var(--wp-border)] bg-[var(--wp-sub)] object-contain shadow-xs transition hover:border-[var(--wp-accent)]/50"
+        />
+        {alt && alt !== 'image' && (
+          <span className="mt-1 block text-[11.5px] text-[var(--wp-text-faint)]">{alt}</span>
+        )}
+      </span>
+      {zoomed && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-6 backdrop-blur-xs"
+          onClick={() => setZoomed(false)}
+        >
+          <div
+            className="relative max-h-[90vh] max-w-[90vw] overflow-auto rounded-xl border border-[var(--wp-border)] bg-[var(--wp-elevated)] p-3 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              onClick={() => setZoomed(false)}
+              className="absolute top-3 right-3 rounded-md bg-black/50 p-1 text-white hover:bg-black/75"
+              aria-label="关闭大图预览"
+            >
+              <X className="h-4 w-4" />
+            </button>
+            <img
+              src={resolvedSrc}
+              alt={alt || ''}
+              className="max-h-[82vh] max-w-[85vw] rounded object-contain"
+            />
+          </div>
+        </div>
+      )}
+    </>
+  )
+}
+
 export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
   content,
   onEntityClick,
@@ -364,6 +460,9 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
                 {children}
               </h3>
             )
+          },
+          img({ src, alt }) {
+            return <WorkspaceAssetImage src={src} alt={alt} />
           },
           a({ href, children }) {
             if (href?.startsWith('waterproof-entity://')) {

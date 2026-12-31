@@ -617,6 +617,48 @@ function registerIpcHandlers() {
 
   ipcMain.handle('kb:getDocChunks', (_e, docId: string) => store.getChunks(docId))
 
+  ipcMain.handle('kb:getDocVersions', async (_e, docId: string) => {
+    const meta = workspaceManager.getActiveWorkspaceMeta()
+    if (meta.kind === 'team' && !meta.isSelfHosted) {
+      try {
+        return await syncClient.remoteGetDocumentVersions(meta.id, docId)
+      } catch {
+        // 主机离线时降级返回本机镜像的基线版本
+        return store.getDocumentVersions(docId)
+      }
+    }
+    return store.getDocumentVersions(docId)
+  })
+
+  ipcMain.handle(
+    'kb:tagDocVersion',
+    async (_e, docId: string, versionId: string, tag: string) => {
+      const meta = workspaceManager.getActiveWorkspaceMeta()
+      if (meta.kind === 'team' && !meta.isSelfHosted) {
+        if (!canDirectWrite(meta.myRole)) throw new Error('仅 Owner 或 Admin 可修改版本标签')
+        return syncClient.remoteTagDocumentVersion(meta.id, docId, versionId, tag)
+      }
+      return store.tagDocumentVersion(docId, versionId, tag)
+    }
+  )
+
+  ipcMain.handle('kb:restoreDocVersion', async (_e, docId: string, versionId: string) => {
+    const meta = workspaceManager.getActiveWorkspaceMeta()
+    if (meta.kind === 'team' && !meta.isSelfHosted) {
+      if (!canDirectWrite(meta.myRole)) {
+        throw new Error('普通成员不可直接回滚主库版本，请通过变更请求 (PR) 提交回滚提案')
+      }
+      const res = await syncClient.remoteRestoreDocumentVersion(meta.id, docId, versionId)
+      emitWorkspacesChanged()
+      return res
+    }
+    const res = await store.restoreDocumentVersion(docId, versionId, (texts) =>
+      llamaManager.embedTexts(texts)
+    )
+    if (res) emitWorkspacesChanged()
+    return res
+  })
+
   ipcMain.handle(
     'kb:createCollection',
     async (_e, name: string, description?: string, mcpExposed?: boolean) => {
@@ -659,6 +701,27 @@ function registerIpcHandlers() {
     return store.createFolder(collectionId, folderPath)
   })
 
+  ipcMain.handle(
+    'kb:renameFolder',
+    async (_e, collectionId: string, oldFolderPath: string, newFolderPath: string) => {
+      const meta = workspaceManager.getActiveWorkspaceMeta()
+      if (meta.kind === 'team' && !meta.isSelfHosted) {
+        if (!canDirectWrite(meta.myRole)) throw new Error('普通成员不可直接重命名或移动目录')
+        const res = await syncClient.remoteRenameFolder(
+          meta.id,
+          collectionId,
+          oldFolderPath,
+          newFolderPath
+        )
+        emitWorkspacesChanged()
+        return res
+      }
+      const res = store.renameFolder(collectionId, oldFolderPath, newFolderPath)
+      emitWorkspacesChanged()
+      return res
+    }
+  )
+
   ipcMain.handle('kb:deleteFolder', async (_e, collectionId: string, folderPath: string) => {
     const meta = workspaceManager.getActiveWorkspaceMeta()
     if (meta.kind === 'team' && !meta.isSelfHosted) {
@@ -681,6 +744,67 @@ function registerIpcHandlers() {
     return store.moveDocument(docId, targetFolderPath)
   })
 
+  ipcMain.handle(
+    'kb:moveDocumentTo',
+    async (_e, docId: string, targetCollectionId: string, targetFolderPath: string) => {
+      const meta = workspaceManager.getActiveWorkspaceMeta()
+      if (meta.kind === 'team' && !meta.isSelfHosted) {
+        if (!canDirectWrite(meta.myRole)) throw new Error('普通成员不可直接跨集移动文档')
+        const res = await syncClient.remoteMoveDocument(
+          meta.id,
+          docId,
+          targetFolderPath,
+          targetCollectionId
+        )
+        emitWorkspacesChanged()
+        return res
+      }
+      const res = store.moveDocumentTo(docId, targetCollectionId, targetFolderPath)
+      emitWorkspacesChanged()
+      return res
+    }
+  )
+
+  ipcMain.handle(
+    'kb:renameDocument',
+    async (_e, docId: string, newTitle: string, newFileName?: string) => {
+      const meta = workspaceManager.getActiveWorkspaceMeta()
+      if (meta.kind === 'team' && !meta.isSelfHosted) {
+        if (!canDirectWrite(meta.myRole)) throw new Error('普通成员不可直接重命名主库文档')
+        const res = await syncClient.remoteRenameDocument(meta.id, docId, newTitle, newFileName)
+        emitWorkspacesChanged()
+        return res
+      }
+      const res = store.renameDocument(docId, newTitle, newFileName)
+      emitWorkspacesChanged()
+      return res
+    }
+  )
+
+  ipcMain.handle(
+    'kb:saveAsset',
+    async (_e, fileName: string, dataBase64OrDataUrl: string, mimeTypeHint?: string) => {
+      const meta = workspaceManager.getActiveWorkspaceMeta()
+      if (meta.kind === 'team' && !meta.isSelfHosted) {
+        if (!canSubmitContentCr(meta.myRole)) {
+          throw new Error('只读成员不可上传图片资源')
+        }
+        return syncClient.remoteUploadAsset(meta.id, fileName, dataBase64OrDataUrl, mimeTypeHint)
+      }
+      return store.saveAsset(fileName, dataBase64OrDataUrl, mimeTypeHint)
+    }
+  )
+
+  ipcMain.handle('kb:readAsset', async (_e, relativePath: string) => {
+    const local = store.readAsset(relativePath)
+    if (local) return local
+    const meta = workspaceManager.getActiveWorkspaceMeta()
+    if (meta.kind === 'team' && !meta.isSelfHosted) {
+      return syncClient.remoteFetchAsset(meta.id, relativePath)
+    }
+    return null
+  })
+
   ipcMain.handle('kb:toggleCollectionMcp', (_e, collectionId: string, exposed: boolean) =>
     store.setCollectionMcpExposed(collectionId, exposed)
   )
@@ -695,6 +819,7 @@ function registerIpcHandlers() {
         title: string
         path: string
         content: string
+        versionSummary?: string
       }
     ) => {
       const meta = workspaceManager.getActiveWorkspaceMeta()
